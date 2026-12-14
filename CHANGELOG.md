@@ -4,6 +4,26 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.13.0 - 2026-12-14
+
+### Added
+
+- Search request fields `context_budget`, `min_score`, `min_score_on` and `recency` on `client.search`, and `context_budget`, `min_score` and `min_score_on` also on `client.batchSearch` queries (types `ContextBudget` and `RecencyBoost`). A batch refuses `recency` with 400 for the whole batch. Each field is sent only when set.
+- Search response fields `SearchResponse.answerable`, `min_score_applied`, `recency_applied` and `context`; `SearchResult.tokens` and `cite`.
+- `BatchSearchResult.answerable`, `min_score_applied` and `context` in a batch search.
+- `IndexInfo`, `CreateIndexRequest` and `UpdateIndexRequest` gain `chunker_url`, `chunker_api_key_env`, `chunker_max_chunks`, `chunker_timeout_ms` (milliseconds), `reranker_url`, `reranker_api_key_env` and `reranker_model`. The reranker and chunker are per-index services the server calls.
+- `client.cleanupOrphans(minAge, dryRun, { staleFiles })` sends `stale_files`; `CleanupOrphansResponse.stale_files` carries the sweep result.
+- `ExternalChunkerRequest` and `ExternalChunkerResponse` describe the webhook that the server calls on an index with `chunker_url`. Use them to implement a chunker endpoint.
+- `metadata_filter` accepts operator objects (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`).
+
+### Changed
+
+- Dev toolchain: `vitest` and `@vitest/coverage-v8` move to 4.1.12 and `vite` to 7.3.8, and a `pnpm.overrides` entry pins `cross-spawn` to `^7.1.2`. The package proxy blocks the previous versions for critical vulnerabilities. The published package is unchanged.
+
+### Notes
+
+- The vendored spec comes from server commit `bb69c00c`. The server answers 502 `bad_gateway` for a failed external chunker and 429 `rate_limited` with `Retry-After` for a cluster search over its rate limit.
+
 ## 0.12.0 - 2026-11-06
 
 ### Added

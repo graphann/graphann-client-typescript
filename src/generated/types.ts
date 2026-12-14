@@ -179,7 +179,8 @@ export interface paths {
      * @description Permanently deletes a tenant and all of its indexes, users, and
      *     on-disk data. The operation is destructive and not idempotent at
      *     the data layer — re-running it after the tenant is gone returns
-     *     404.
+     *     404. In a Raft cluster the delete is one catalog command, and every
+     *     node removes its copy of the tenant.
      */
     delete: operations["deleteTenant"];
     options?: never;
@@ -204,6 +205,9 @@ export interface paths {
      * Create an index
      * @description Creates a new index under the tenant. When `id` is provided the
      *     operation is idempotent. When `id` is omitted a random ID is generated.
+     *     A standalone server creates an index again under the `id` of a deleted
+     *     index. A `--raft` cluster refuses that `id` with 409, because the
+     *     cluster keeps a tombstone for it. Use a new `id` in a cluster.
      */
     post: operations["createIndex"];
     delete?: never;
@@ -221,14 +225,17 @@ export interface paths {
     };
     /**
      * Get an index
-     * @description Returns index metadata and configuration.
+     * @description Returns index metadata and configuration. An index that was deleted can still answer 200 with
+     *     `status` `deleted`.
      */
     get: operations["getIndex"];
     put?: never;
     post?: never;
     /**
      * Delete an index
-     * @description Permanently deletes an index and all its data.
+     * @description Permanently deletes an index and all its data. In a Raft cluster the delete is one catalog
+     *     command, and every node removes its copy of the index. Repeating the request for a deleted
+     *     index also answers 204. Every other operation on a deleted index answers 404.
      */
     delete: operations["deleteIndex"];
     options?: never;
@@ -307,6 +314,12 @@ export interface paths {
      *     document produces.
      *
      *     Requires an embedding server to be configured.
+     *
+     *     An index with `chunker_url` set sends each text document to that service
+     *     instead of the in-process chunker. Any chunker failure answers `502` and
+     *     stores nothing from the request. The same rule holds for `POST .../process`
+     *     and `PUT /resources/{id}`. `import` queues the documents and chunks them in the
+     *     background: a chunker failure there is logged and the documents stay pending.
      *
      *     Validation (400): a metadata key that starts with the reserved `_graphann_` prefix; a
      *     `vector` whose length is not the index dimension; a batch where some documents carry
@@ -463,6 +476,10 @@ export interface paths {
      *     index invalidates (`--query-cache-size`, 1024 entries by default, 0
      *     disables).
      *
+     *     An index that has had no write yet answers 200 with an empty
+     *     `results` list. The batch endpoint and the gRPC search methods do
+     *     the same. An index in status `error` answers 503 `index_not_ready`.
+     *
      *     Supplying both a query and a vector is not what makes a search
      *     "hybrid". Setting both returns 400, and so does `vector` with
      *     `vector_b64`. Hybrid retrieval is the separate `hybrid`
@@ -546,7 +563,9 @@ export interface paths {
      *     scheduler checks every 60 s. This endpoint is for explicit
      *     invocation: it hands the index to the compaction scheduler, or
      *     runs the compaction directly when no scheduler is wired, and it
-     *     returns 409 while a compaction of the index is in flight.
+     *     returns 409 while a compaction of the index is in flight. It also
+     *     returns 409 for an index that nests sibling shards on the node and for
+     *     a replica that is still converging.
      *
      *     The count trigger measures *pending delta chunks* — live plus
      *     tombstoned (`DeltaChunks + DeletedChunks`) — not tombstones alone.
@@ -884,6 +903,11 @@ export interface paths {
      *     queued or running the request is rejected with 409 and the
      *     existing job id is reported under `error.details.job_id`.
      *
+     *     The request is also rejected with 409 (`reembed blocked: <reason>`)
+     *     when the index nests sibling shards on the node (`shard_count`
+     *     above 1). The re-embed moves the index directory aside and removes
+     *     it, so the sibling shards would go with it. No job is queued.
+     *
      *     Backends accepted over HTTP are intentionally narrower than the
      *     CLI: `ollama`, `openai`, `local_onnx`. `mock` is rejected.
      */
@@ -1023,6 +1047,14 @@ export interface paths {
      *     older than the cutoff (default 1 h) so concurrent in-flight
      *     compactions are not affected. Returns the list of removed paths
      *     and the total bytes freed.
+     *
+     *     The stale-file sweep is on unless `GRAPHANN_SWEEP_STALE_FILES` or the
+     *     `stale_files` query parameter turns it off. When it runs, the
+     *     response also carries `stale_files`: the stale `.part` and
+     *     `<name>.tmp.<digits>` files that the sweep removed or, under
+     *     `dry_run`, would remove. A file counts as stale when it is a regular
+     *     file at least 24 h old (a longer `min_age` raises this) and no running
+     *     or resumable shard transfer uses its directory.
      */
     post: operations["cleanupOrphans"];
     delete?: never;
@@ -1042,9 +1074,9 @@ export interface paths {
      * Fleet-wide embedding-space observability
      * @description Answers "how many indexes are actually being fingerprint-checked,
      *     and which ones are not" without reading logs or shelling into
-     *     the box. One row per catalog index (cold indexes included --
-     *     their on-disk header is peeked, not loaded); `sum(counts.values())`
-     *     always equals `len(indexes)`.
+     *     the box. One row per live catalog index (cold indexes included --
+     *     their on-disk header is peeked, not loaded; a deleted index has
+     *     no row); `sum(counts.values())` always equals `len(indexes)`.
      */
     get: operations["getEmbedSpaceAdmin"];
     put?: never;
@@ -1580,6 +1612,44 @@ export interface components {
        *     effective size.
        */
       chunk_overlap?: number;
+      /**
+       * @description Per-index cross-encoder reranker, a llama.cpp-compatible
+       *     `/v1/rerank` endpoint. When set, searches on this index with
+       *     `rerank=true` use it instead of the server-wide `--reranker-url`.
+       *     Must be an `http` or `https` URL with a host, at most 2048 bytes.
+       *     The URL is operator-provided and is not restricted to public
+       *     addresses. Logs show it without credentials, query or fragment.
+       *     Empty (the default) uses the server-wide reranker. Creating or
+       *     changing it needs the admin role.
+       */
+      reranker_url?: string;
+      /** @description Model name sent in the reranker request body. Requires `reranker_url`. At most 256 bytes. */
+      reranker_model?: string;
+      /**
+       * @description ENV VAR NAME holding the reranker bearer key, sent as
+       *     `Authorization: Bearer <value>`. Never send the key itself. The
+       *     same name rules and `--embedding-key-env-allowlist` policy as
+       *     `embedding_api_key_env` apply. Requires `reranker_url`. A named
+       *     variable that is empty at search time counts as a rerank failure.
+       */
+      reranker_api_key_env?: string;
+      /**
+       * @description Per-index external chunker. When set, ingest posts each document
+       *     to this URL instead of using the in-process chunker (wire
+       *     contract: `ExternalChunkerRequest`, `ExternalChunkerResponse`).
+       *     Same URL rules as `reranker_url`. `chunk_size` and
+       *     `chunk_overlap` are sent as hints. A failed call fails the whole
+       *     ingest request with `502`; the server never falls back to the
+       *     in-process chunker. Empty (the default) keeps the in-process
+       *     chunker. Not replicated by `--raft`: set it on every node.
+       */
+      chunker_url?: string;
+      /** @description ENV VAR NAME holding the chunker bearer key. Same rules as `reranker_api_key_env`. Requires `chunker_url`. */
+      chunker_api_key_env?: string;
+      /** @description Total timeout of one chunker call in milliseconds. 0 means 10000. Requires `chunker_url`. */
+      chunker_timeout_ms?: number;
+      /** @description Largest number of chunks one document may yield. More is an error. 0 means 2000. Requires `chunker_url`. */
+      chunker_max_chunks?: number;
     };
     UpdateIndexRequest: {
       /** @description New index name. */
@@ -1633,6 +1703,45 @@ export interface components {
        *     itself in this field.
        */
       embedding_api_key_env?: string;
+      /**
+       * @description Per-index cross-encoder reranker, a llama.cpp-compatible
+       *     `/v1/rerank` endpoint. When set, searches on this index with
+       *     `rerank=true` use it instead of the server-wide `--reranker-url`.
+       *     Must be an `http` or `https` URL with a host, at most 2048 bytes.
+       *     The URL is operator-provided and is not restricted to public
+       *     addresses. Logs show it without credentials, query or fragment.
+       *     Set to an empty string to clear the whole
+       *     reranker group. Empty (the default) uses the server-wide reranker. Setting any of these
+       *     fields needs the admin role.
+       */
+      reranker_url?: string;
+      /** @description Model name sent in the reranker request body. Requires `reranker_url`. At most 256 bytes. */
+      reranker_model?: string;
+      /**
+       * @description ENV VAR NAME holding the reranker bearer key, sent as
+       *     `Authorization: Bearer <value>`. Never send the key itself. The
+       *     same name rules and `--embedding-key-env-allowlist` policy as
+       *     `embedding_api_key_env` apply. Requires `reranker_url`. A named
+       *     variable that is empty at search time counts as a rerank failure.
+       */
+      reranker_api_key_env?: string;
+      /**
+       * @description Per-index external chunker. When set, ingest posts each document
+       *     to this URL instead of using the in-process chunker (wire
+       *     contract: `ExternalChunkerRequest`, `ExternalChunkerResponse`).
+       *     Same URL rules as `reranker_url`. `chunk_size` and
+       *     `chunk_overlap` are sent as hints. A failed call fails the whole
+       *     ingest request with `502`; the server never falls back to the
+       *     in-process chunker. Set to an empty string to clear the whole
+       *     chunker group. Empty (the default) keeps the in-process chunker. Not replicated by `--raft`: set it on every node.
+       */
+      chunker_url?: string;
+      /** @description ENV VAR NAME holding the chunker bearer key. Same rules as `reranker_api_key_env`. Requires `chunker_url`. */
+      chunker_api_key_env?: string;
+      /** @description Total timeout of one chunker call in milliseconds. 0 means 10000. Requires `chunker_url`. */
+      chunker_timeout_ms?: number;
+      /** @description Largest number of chunks one document may yield. More is an error. 0 means 2000. Requires `chunker_url`. */
+      chunker_max_chunks?: number;
     };
     /**
      * @description Index metadata as stored by the tenant manager. In the org index lists an index found
@@ -1722,6 +1831,52 @@ export interface components {
       embedding_dimension?: number;
       /** @description ENV VAR NAME holding the per-index embedding backend key, if set. */
       embedding_api_key_env?: string;
+      /** @description Per-index reranker URL, if set. Absent for an index on the server-wide reranker. See `CreateIndexRequest.reranker_url`. */
+      reranker_url?: string;
+      /** @description Per-index reranker model name, if set. */
+      reranker_model?: string;
+      /** @description ENV VAR NAME holding the per-index reranker key, if set. */
+      reranker_api_key_env?: string;
+      /** @description Per-index external chunker URL, if set. Absent for an index on the in-process chunker. See `CreateIndexRequest.chunker_url`. */
+      chunker_url?: string;
+      /** @description ENV VAR NAME holding the external chunker key, if set. */
+      chunker_api_key_env?: string;
+      /** @description Chunker call timeout in milliseconds. Absent means 10000. */
+      chunker_timeout_ms?: number;
+      /** @description Largest chunk count per document. Absent means 2000. */
+      chunker_max_chunks?: number;
+    };
+    /**
+     * @description Body that the server POSTs to an index's `chunker_url`, one request per
+     *     document, with `Content-Type: application/json` and, when
+     *     `chunker_api_key_env` is set, `Authorization: Bearer <key>`. A document
+     *     that is empty or only whitespace is not sent.
+     */
+    ExternalChunkerRequest: {
+      /** @description The document text. */
+      text: string;
+      /** @description The index's `chunk_size` (hint). 0 when the index sets none. */
+      chunk_size: number;
+      /** @description The index's `chunk_overlap` (hint). 0 when the index sets none. */
+      chunk_overlap: number;
+    };
+    /**
+     * @description Required answer of a chunker: HTTP `200` with this body, at most 16 MiB.
+     *     Any other status, a body over the cap, invalid JSON, a redirect to
+     *     another scheme, no answer within `chunker_timeout_ms`, zero chunks,
+     *     more than `chunker_max_chunks` chunks, or a chunk whose `text` is empty
+     *     or whitespace fails the ingest request with `502`. The server stores
+     *     `text` of each chunk in order.
+     */
+    ExternalChunkerResponse: {
+      chunks: {
+        /** @description Chunk text. Must not be empty. */
+        text: string;
+        /** @description Optional start offset in the document. Stored as given, 0 when absent. */
+        start?: number;
+        /** @description Optional end offset in the document. Stored as given, 0 when absent. */
+        end?: number;
+      }[];
     };
     /**
      * @description Status of one index, including its embedding-space observability
@@ -2043,13 +2198,63 @@ export interface components {
        */
       exclude_external_ids?: string[];
       /**
-       * @description Requires each key/value to match the chunk's sidecar
-       *     metadata exactly. Keys absent from the chunk's sidecar fail
-       *     the filter. Empty/absent map disables this filter.
+       * @description Requires each key to match the chunk's sidecar metadata.
+       *     Keys absent from the chunk's sidecar fail the filter, except
+       *     under `$exists: false` and `$nin`. Empty/absent map disables
+       *     this filter. All keys, and all operators of one key, AND.
+       *
+       *     A value is an exact match unless it is an object whose keys
+       *     all start with `$`. That object is an operator object with
+       *     the operators `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`,
+       *     `$in`, `$nin` and `$exists`. Example:
+       *     `{"at": {"$gte": "2026-11-03T00:00:00Z"}, "severity": {"$in": [3, 4]}}`.
+       *
+       *     Comparison is type strict, with no coercion between numbers
+       *     and strings. A number operand matches numbers only. A string
+       *     operand that parses as RFC3339 matches stored strings that
+       *     parse as RFC3339, as instants, so offsets and fractions
+       *     compare correctly. Any other string operand compares bytes
+       *     against stored strings. `$in` and `$nin` take up to 64
+       *     scalars and match scalar stored values only. `$ne` needs the
+       *     key to be present. `$eq` and `$ne` accept any JSON value.
+       *
+       *     An invalid operator returns 400: an unknown `$` name, an
+       *     object that mixes `$` keys with other keys, a bool, null,
+       *     list or object operand to an ordered operator, a non-list
+       *     `$in`, a list over 64 entries, or a non-bool `$exists`. A
+       *     literal object value whose keys all start with `$` cannot be
+       *     matched exactly. Requests without operator objects behave as
+       *     before. On a sharded index an operator filter needs every data
+       *     node at filter revision 2. The coordinator discards the rows
+       *     of a node without it.
        */
       metadata_filter?: {
         [key: string]: unknown;
       };
+    };
+    /**
+     * @description A freshness boost added to the reranked pool before the cut to `k`.
+     *     The boost `weight * 2^(-age/half_life)` goes on the score that orders
+     *     the results: `rerank_score` when the reranker ran, `score` otherwise.
+     *     `weight` is in the units of that score. `age` is the time since the
+     *     RFC3339 string in the sidecar field, clamped at zero. A row whose field
+     *     is missing or not RFC3339 keeps its score. With `rerank`, the rerank
+     *     pool stays the one `candidate_k` and `k` give without `recency`. The
+     *     boost reorders the top `3*k` rows and never adds a row from outside
+     *     that pool. The response sets `recency_applied`. A request with
+     *     `recency` skips the result cache and returns 400 on a sharded index, in
+     *     related mode and in `search/batch`.
+     */
+    RecencyBoost: {
+      /** @description Sidecar metadata key that holds an RFC3339 timestamp. */
+      field: string;
+      /**
+       * @description A Go duration such as `24h`. It must be positive.
+       * @example 24h
+       */
+      half_life: string;
+      /** @description The boost for a row of age zero, in score units. It must be positive and finite. */
+      weight: number;
     };
     SearchRequest: {
       /** @description Text query for semantic search. */
@@ -2074,6 +2279,7 @@ export interface components {
        */
       k: number;
       filter?: components["schemas"]["SearchFilter"];
+      recency?: components["schemas"]["RecencyBoost"];
       /**
        * @description When true, rescore the top-`candidate_k` HNSW candidates with the
        *     server-configured cross-encoder reranker and return the top-`rerank_k`
@@ -2127,7 +2333,8 @@ export interface components {
        *     Unset (the default) is dense-only, byte-identical to the
        *     pre-`group_by` behavior. Requires `max_per_doc` to also be
        *     set. Not currently supported on a sharded index -- returns
-       *     400.
+       *     400. With `rerank`, `candidate_k` bounds the rerank pool
+       *     on an index with one chunk per document.
        * @enum {string}
        */
       group_by?: "document";
@@ -2138,6 +2345,7 @@ export interface components {
        *     (no effect, no validation) when `group_by` is unset.
        */
       max_per_doc?: number;
+      context_budget?: components["schemas"]["ContextBudget"];
       /**
        * @description The external ID of a stored document. When set, the request is a
        *     related search from that document instead of a query: the server
@@ -2162,7 +2370,9 @@ export interface components {
        *     ranked by their best path, with `path`, `support` and
        *     `direct_score` set, and the response sets `exhaustive`. A walk of
        *     2 hops runs 1 + `fanout` related searches; one of 3 runs
-       *     1 + 2 * `fanout`.
+       *     1 + 2 * `fanout`. On an index too small for the walk to reach `k`
+       *     documents, the result is filled with the source's direct related
+       *     documents, each with a one-hop `path`.
        */
       hops?: number;
       /**
@@ -2174,7 +2384,9 @@ export interface components {
       /**
        * @description Drop walk results that the source's own related list of its 50
        *     nearest documents already holds, so only documents reached through
-       *     other documents remain. Needs `hops` of 2 or 3.
+       *     other documents remain. On an index too small to hold `k` documents
+       *     past that list, the list is shortened so that `k` can remain. Needs
+       *     `hops` of 2 or 3.
        * @default false
        */
       novel_only: boolean;
@@ -2189,6 +2401,32 @@ export interface components {
        * @default 0
        */
       diversity: number;
+      /**
+       * Format: float
+       * @description Drop results whose `min_score_on` score is below this value, and
+       *     add `answerable` and `min_score_applied` to the response. Absent
+       *     leaves the response unchanged. The threshold runs on the final
+       *     list, after rerank and `group_by`, so it never changes which
+       *     candidates the reranker sees. Needs `min_score_on`. Refused with
+       *     `related_to`. Applies to `/search` and `/search/batch` only; gRPC
+       *     and org search ignore it.
+       *
+       *     Scores are comparable within one embedding model, one index and
+       *     one reranker. A cosine threshold tuned on one index does not carry
+       *     to another, and a threshold stays in force after an embedding or
+       *     reranker change, so retune it then.
+       */
+      min_score?: number;
+      /**
+       * @description The score `min_score` compares. Required with `min_score`, with
+       *     no default. `rerank_score` needs `rerank: true`; if the reranker
+       *     did not run (none configured, a failed call, or a vector-only
+       *     query) the results come back unfiltered and `min_score_applied`
+       *     is false. `score` is refused with `hybrid: true`, because the
+       *     hybrid order is RRF and not the order of `score`.
+       * @enum {string}
+       */
+      min_score_on?: "score" | "rerank_score";
     };
     RelatedHop: {
       /** @description External ID of the document this hop reached. */
@@ -2198,6 +2436,48 @@ export interface components {
        * @description Similarity of the hop, as a related search scores it.
        */
       score?: number;
+    };
+    /**
+     * @description Returns the passages of the `k`-result pool that fit a token budget.
+     *     Passages are taken in rank order. A passage that does not fit is
+     *     skipped and the scan goes on. A passage whose whitespace-normalised
+     *     text a kept passage already carries is dropped. Each kept passage
+     *     gains `tokens` and `cite`. The response gains `context`. Needs
+     *     passage text: it returns 400 with `filter.omit_text`, `group_by` or
+     *     `related_to`, and on a sharded index. It bypasses the result cache.
+     *     `k` is the pool size. Unset is the legacy response.
+     */
+    ContextBudget: {
+      /** @description The token budget. */
+      tokens: number;
+    };
+    Citation: {
+      /** @description The cited sentence, equal to the bytes `[start, end)` of the passage `text`. */
+      text: string;
+      /** @description UTF-8 byte offset of the sentence start in the passage `text`, on a code point boundary. */
+      start: number;
+      /** @description UTF-8 byte offset of the sentence end, exclusive. */
+      end: number;
+    };
+    /** @description Set when the request had `context_budget`. */
+    ContextInfo: {
+      /**
+       * @description `local_tokenizer` counts in the vocabulary of the index's bundled
+       *     embedding model (an index with its own vectors never uses it).
+       *     `byte_bound` uses the text length in bytes, an upper bound for any
+       *     tokenizer that spends at least one byte per token. `mixed` is both.
+       *     A `local_tokenizer` count is not the count of the client's own model.
+       * @enum {string}
+       */
+      token_count_source: "local_tokenizer" | "byte_bound" | "mixed";
+      budget: number;
+      /** @description Sum of `tokens` over the returned results; at most `budget`. */
+      tokens_used: number;
+      /** @description Size of the pool the budget was applied to. */
+      candidates: number;
+      dropped_duplicates: number;
+      /** @description Passages skipped because they did not fit the budget left at their turn. */
+      dropped_over_budget: number;
     };
     SearchResult: {
       /**
@@ -2231,11 +2511,20 @@ export interface components {
       /**
        * @description Set by a related walk (`hops` of 2 or 3): the best path from the
        *     source to this document, the source left out. `score` is then the
-       *     product of the path's hop scores.
+       *     product of the path's hop scores. A path of one hop marks a direct
+       *     related document that fills a walk on a small index.
        */
       path?: components["schemas"]["RelatedHop"][];
       /** @description Set by a related walk; the number of paths the walk found to this document. */
       support?: number;
+      /** @description Set with `context_budget`; the token count of `text`, counted as `context.token_count_source` says. */
+      tokens?: number;
+      /**
+       * @description Set with `context_budget` on a text query; up to 2 sentences of
+       *     `text` that best match the query, in text order. Absent for a
+       *     vector query or when no sentence shares a query term.
+       */
+      cite?: components["schemas"]["Citation"][];
       /**
        * Format: float
        * @description Set by a related walk; the similarity of this document to the
@@ -2281,8 +2570,24 @@ export interface components {
        *     path.
        */
       exhaustive?: boolean;
+      /** @description Set to true when the request carried a `recency` boost. */
+      recency_applied?: boolean;
       results?: components["schemas"]["SearchResult"][];
+      /** @description Number of results returned, after any `min_score` threshold. */
       total?: number;
+      /**
+       * @description Set only when the request carries `min_score` and it was applied.
+       *     False when no result reached the threshold, so the index holds
+       *     nothing relevant by that measure.
+       */
+      answerable?: boolean;
+      /**
+       * @description Set only when the request carries `min_score`. False when
+       *     `min_score_on` is `rerank_score` and the reranker did not run; the
+       *     results are then unfiltered and `answerable` is absent.
+       */
+      min_score_applied?: boolean;
+      context?: components["schemas"]["ContextInfo"];
       /** @description Whether one or more shards did not return complete results. */
       partial?: boolean;
       /** @description Total shards targeted by a sharded search. */
@@ -2293,7 +2598,13 @@ export interface components {
       shards_probed?: number;
       /** @description Identifiers of degraded shards, when present. */
       degraded_shards?: string[];
-      /** @description Whether the server applied reranking. May be absent on older servers or when reranking was not requested. */
+      /**
+       * @description Whether the server applied reranking. Absent when reranking was not
+       *     requested. On a single-node response it is set only for an index with
+       *     its own `reranker_url`: `false` means that reranker failed (or no
+       *     result had text) and the rows are first-stage. A sharded response always
+       *     sets it when `rerank` was requested.
+       */
       rerank_applied?: boolean;
     };
     CompactResponse: {
@@ -2658,6 +2969,31 @@ export interface components {
       min_age: string;
       /** @description Echoes whether the sweep was a dry run. */
       dry_run: boolean;
+      stale_files?: components["schemas"]["CleanupStaleFiles"];
+    };
+    /**
+     * @description Result of the stale `.part` and temporary file sweep of
+     *     `POST /v1/admin/cleanup-orphans`. Present only when the sweep ran.
+     *     When `dry_run` is true, `removed` lists what a real run would remove
+     *     and nothing is deleted.
+     */
+    CleanupStaleFiles: {
+      /** @description Absolute paths removed (or, under dry_run, that would be removed). */
+      removed: string[];
+      /**
+       * Format: int64
+       * @description Size of the files in `removed`.
+       */
+      freed_bytes: number;
+      /** @description Number of files whose removal or listing failed. The sweep goes on after each. */
+      failed: number;
+      /** @description Number of stale-looking files kept because a running or resumable transfer uses their directory. */
+      protected: number;
+      /**
+       * @description Set when the sweep did not run to the end, for example when the transfer
+       *     state was unreadable. Nothing is removed in that case.
+       */
+      error?: string;
     };
     /** @description One backup row in GET /v1/admin/backups. */
     AdminBackupRow: {
@@ -2912,7 +3248,12 @@ export interface components {
       exhaustive?: boolean;
       results?: components["schemas"]["SearchResult"][];
       total?: number;
-      /** @description Set instead of `results`/`total` when this one query failed; the rest of the batch is unaffected. */
+      /** @description As `SearchResponse.answerable`, for a query that sets `min_score`. */
+      answerable?: boolean;
+      /** @description As `SearchResponse.min_score_applied`, for a query that sets `min_score`. */
+      min_score_applied?: boolean;
+      context?: components["schemas"]["ContextInfo"];
+      /** @description Set when this one query failed, with an empty `results` and a `total` of 0; the rest of the batch is unaffected. */
       error?: string;
     };
     BatchSearchResponse: {
@@ -3122,6 +3463,29 @@ export interface components {
         "application/json": components["schemas"]["ErrorEnvelope"];
       };
     };
+    /**
+     * @description An external service of the index failed: its `chunker_url` returned an
+     *     error, an oversize or invalid body, zero chunks for a non-empty
+     *     document, too many chunks, or did not answer within
+     *     `chunker_timeout_ms`. Error code `bad_gateway`. The request stored
+     *     nothing. Retry once the service works.
+     */
+    BadGateway: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        /**
+         * @example {
+         *       "error": {
+         *         "code": "bad_gateway",
+         *         "message": "external chunker failed (https://chunker.internal/split): status 500"
+         *       }
+         *     }
+         */
+        "application/json": components["schemas"]["ErrorEnvelope"];
+      };
+    };
     /** @description Validation error. */
     ValidationError: {
       headers: {
@@ -3158,8 +3522,10 @@ export interface components {
     };
     /**
      * @description Too many requests: a tenant over its share of the search
-     *     concurrency gate under `--strict-auth`, or repeated wrong keys
-     *     from one client address. Error code `rate_limited`.
+     *     concurrency gate under `--strict-auth`, a tenant over the search
+     *     rate of a cluster node (`--query-rate`, `--query-burst`), or
+     *     repeated wrong keys from one client address. Error code
+     *     `rate_limited`. Wait for `Retry-After` seconds, then retry.
      */
     RateLimited: {
       headers: {
@@ -3739,6 +4105,19 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description The cluster catalog took no delete command, for example during a leader election. Nothing
+       *     changed. Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   listIndexes: {
@@ -3876,6 +4255,19 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description The cluster catalog took no delete command, for example during a leader election. Nothing
+       *     changed. Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   updateIndex: {
@@ -4092,6 +4484,7 @@ export interface operations {
       413: components["responses"]["PayloadTooLarge"];
       429: components["responses"]["QuotaExceeded"];
       500: components["responses"]["InternalError"];
+      502: components["responses"]["BadGateway"];
       507: components["responses"]["InsufficientStorage"];
     };
   };
@@ -4250,6 +4643,7 @@ export interface operations {
       404: components["responses"]["NotFound"];
       413: components["responses"]["PayloadTooLarge"];
       500: components["responses"]["InternalError"];
+      502: components["responses"]["BadGateway"];
       507: components["responses"]["InsufficientStorage"];
     };
   };
@@ -4604,7 +4998,9 @@ export interface operations {
        *     previous HTTP-triggered run hasn't finished, or auto-compaction
        *     is mid-flight. Wait for the in-flight job to complete (poll
        *     `graphann_compaction_in_progress{index_id}` Prometheus gauge)
-       *     and retry.
+       *     and retry. The same status reports a compaction blocked
+       *     (`compaction blocked: <reason>`): the index nests sibling shards,
+       *     or its replica is converging.
        */
       409: {
         headers: {
@@ -5083,6 +5479,7 @@ export interface operations {
       404: components["responses"]["NotFound"];
       429: components["responses"]["RateLimited"];
       500: components["responses"]["InternalError"];
+      502: components["responses"]["BadGateway"];
       503: components["responses"]["SearchUnavailable"];
     };
   };
@@ -5323,7 +5720,11 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
-      /** @description A reembed job is already in flight for this index. */
+      /**
+       * @description A reembed job is already in flight for this index. The same
+       *     status reports a blocked re-embed (`reembed blocked: <reason>`):
+       *     the index nests sibling shards on the node.
+       */
       409: {
         headers: {
           [name: string]: unknown;
@@ -5555,6 +5956,13 @@ export interface operations {
          *     The response echoes this flag and `removed` lists the candidates.
          */
         dry_run?: boolean;
+        /**
+         * @description Switches the stale-file sweep on or off for this call. When absent,
+         *     the `GRAPHANN_SWEEP_STALE_FILES` environment variable decides, and
+         *     the sweep is on when the variable is unset. `dry_run` applies to
+         *     this sweep too.
+         */
+        stale_files?: boolean;
       };
       header?: never;
       path?: never;

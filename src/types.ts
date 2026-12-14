@@ -153,6 +153,18 @@ export type GetDocumentResponse = components["schemas"]["GetDocumentResponse"];
  */
 export type CleanupOrphansResponse = components["schemas"]["AdminCleanupResponse"];
 
+/** Result of the stale `.part` / temporary file sweep; present on `CleanupOrphansResponse.stale_files` only when the sweep ran. */
+export type CleanupStaleFiles = components["schemas"]["CleanupStaleFiles"];
+
+/** Per-request options of `Client.cleanupOrphans`. */
+export interface CleanupOrphansOptions extends RequestOptions {
+  /**
+   * Switch the stale-file sweep on or off for this call. Unset leaves it to
+   * the server, which runs it unless `GRAPHANN_SWEEP_STALE_FILES` turns it off.
+   */
+  staleFiles?: boolean;
+}
+
 /**
  * Body returned by both `POST .../indexes/{id}/gc` and `POST /v1/admin/gc`.
  * The per-index route additionally echoes `index_id`; admin GC does not.
@@ -170,7 +182,10 @@ export type DeleteChunksResponse = components["schemas"]["DeleteChunksResponse"]
 // ---------------------------------------------------------------------------
 
 /** `omit_text` has a server-side default (`false`), so it's optional here even though the spec marks it always-present in the wire shape. */
-export type SearchFilter = Omit<components["schemas"]["SearchFilter"], "omit_text" | "omit_metadata"> &
+export type SearchFilter = Omit<
+  components["schemas"]["SearchFilter"],
+  "omit_text" | "omit_metadata"
+> &
   Partial<Pick<components["schemas"]["SearchFilter"], "omit_text" | "omit_metadata">>;
 
 /** Body fields accepted by `POST .../search`, as sent on the wire. */
@@ -185,6 +200,18 @@ export type SearchRequest = Partial<SearchRequestBody> & {
 };
 
 export type RelatedHop = components["schemas"]["RelatedHop"];
+
+/** `context_budget` request field: returns the passages of the k-result pool that fit `tokens`. */
+export type ContextBudget = components["schemas"]["ContextBudget"];
+
+/** `recency` request field: a freshness boost added to the reranked pool before the cut to `k`. */
+export type RecencyBoost = components["schemas"]["RecencyBoost"];
+
+/** A best-matching sentence of a passage, in `SearchResult.cite`. Offsets are UTF-8 bytes. */
+export type Citation = components["schemas"]["Citation"];
+
+/** `SearchResponse.context`: how a `context_budget` was spent. */
+export type ContextInfo = components["schemas"]["ContextInfo"];
 
 export type SearchResult = components["schemas"]["SearchResult"];
 
@@ -405,6 +432,19 @@ export type RestoreBackupRequest = components["schemas"]["RestoreBackupRequest"]
 export type RestoreBackupResponse = components["schemas"]["RestoreBackupResponse"];
 
 export type DeleteBackupResponse = components["schemas"]["DeleteBackupResponse"];
+
+// ---------------------------------------------------------------------------
+// External chunker webhook
+// ---------------------------------------------------------------------------
+
+/**
+ * Body the server POSTs to an index's `chunker_url`, one request per
+ * document. For callers that implement a chunker endpoint.
+ */
+export type ExternalChunkerRequest = components["schemas"]["ExternalChunkerRequest"];
+
+/** The `200` answer a chunker endpoint must return (at most 16 MiB). */
+export type ExternalChunkerResponse = components["schemas"]["ExternalChunkerResponse"];
 
 // ---------------------------------------------------------------------------
 // Common

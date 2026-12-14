@@ -8,7 +8,7 @@ current source (`src/client.ts`, `src/types.ts`, `src/options.ts`,
 ## Install
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.12.0/graphann-client-0.12.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.13.0/graphann-client-0.13.0.tgz
 ```
 
 ESM-first with a CommonJS fallback. Runs on Node 20+, Deno, Bun,
@@ -126,6 +126,53 @@ for (const hit of reranked.results) {
 On a sharded deployment the response may also carry `partial`,
 `shards_total`, `shards_ok`, and `degraded_shards`. These are undefined
 on single-node and unsharded responses.
+
+Context budget, `min_score`, `recency` and citations:
+
+Answer-grounding options (each sent only when set):
+
+- `context_budget` returns the passages of the `k`-result pool that fit a token budget (1 to 32768), with exact duplicates dropped. Each kept result gains `tokens` and, for a text query, `cite` (up to 2 best-matching sentences with UTF-8 byte offsets). The response gains `context`. The server returns 400 with `filter.omit_text`, `group_by`, `related_to`, or on a sharded index.
+- `min_score` drops results below a score; `min_score_on` (`score` or `rerank_score`) is required with it. The response gains `answerable` (false when nothing reached the threshold) and `min_score_applied` (false when `rerank_score` was asked but the reranker did not run, so results are unfiltered). `score` is refused with `hybrid`; both are refused with `related_to`.
+- `recency` boosts fresh documents: `weight * 2^(-age/half_life)` is added to the score, where `age` comes from an RFC3339 string in the sidecar `field`. The response sets `recency_applied`. The server returns 400 on a sharded index, in related mode and in a batch.
+
+Limits: `context_budget.tokens` must be 1 to 32768. A request with `context_budget` or `recency` skips the server's result cache. The `tokens` counts come from the server's tokenizer (`context.token_count_source` says which), not from your model, so leave headroom.
+
+Compatibility: an older server returns 400 for an option it does not know, because it decodes requests with `DisallowUnknownFields`. The SDKs do not send unset options. The options below need server v4.151.81 or later, the first tag that contains `bb69c00c`.
+
+```ts
+const res = await client.search({
+  indexId: index.id,
+  query: "refund policy",
+  k: 20,
+  context_budget: { tokens: 2000 },
+  min_score: 0.35,
+  min_score_on: "score",
+  recency: { field: "published_at", half_life: "720h", weight: 0.05 },
+});
+if (res.answerable === false) {
+  // nothing relevant by this measure: do not answer from this index
+}
+for (const hit of res.results ?? []) {
+  for (const c of hit.cite ?? []) console.log(hit.id, hit.tokens, c.text, c.start, c.end);
+}
+```
+
+### Per-index chunker and reranker
+
+Set them on `CreateIndexRequest` at create, or change them with `UpdateIndexRequest`. Setting `chunker_url` or `reranker_url` to `""` clears that whole group. `*_api_key_env` is the NAME of an environment variable on the server, never the key. `chunker_timeout_ms` (milliseconds, 0 = 10000, max 120000) and `chunker_max_chunks` (0 = 2000, max 100000) bound one chunker call. Index create is admin-only, and changing these fields on update needs the admin role. Operators should set the server flag `--embedding-key-env-allowlist` to limit which env vars a caller can name. A chunker endpoint built from the exported `ExternalChunkerRequest` and `ExternalChunkerResponse` types must authenticate the server's key and must not trust the request body.
+
+```ts
+const index = await client.createIndex({
+  name: "docs",
+  chunker_url: "https://chunker.internal/split",
+  chunker_api_key_env: "CHUNKER_KEY", // env var NAME on the server
+  chunker_timeout_ms: 5000,
+});
+```
+
+### Orphan sweep: stale files
+
+The orphan sweep also removes stale `.part` and `.tmp.<digits>` files that are at least 24 h old. The server default is on; pass `stale_files=false` to skip it. Call `client.cleanupOrphans("", false, { staleFiles: false })` to skip it. The result `stale_files` has `removed`, `freed_bytes`, `failed`, `protected` and `error`.
 
 ## Bulk ingest with defer_save / bulk, then flush
 

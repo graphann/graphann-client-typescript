@@ -24,6 +24,7 @@ import type {
   BulkDeleteByExternalIdsResponse,
   BulkDeleteDocumentsResponse,
   ChunkResponse,
+  CleanupOrphansOptions,
   ClearIndexResponse,
   ClearPendingResponse,
   ClusterHealthResponse,
@@ -626,11 +627,13 @@ export class Client {
    *   value yields HTTP 400.
    * @param dryRun When `true`, the server enumerates what *would* have
    *   been removed without touching disk.
+   * @param opts `staleFiles` switches the stale `.part` / temporary file
+   *   sweep on or off; when it runs the response carries `stale_files`.
    */
   async cleanupOrphans(
     minAge: string = "",
     dryRun: boolean = false,
-    opts: RequestOptions = {},
+    opts: CleanupOrphansOptions = {},
   ): Promise<CleanupOrphansResponse> {
     const query: Record<string, string> = {};
     if (minAge) {
@@ -638,6 +641,9 @@ export class Client {
     }
     if (dryRun) {
       query.dry_run = "true";
+    }
+    if (opts.staleFiles !== undefined) {
+      query.stale_files = String(opts.staleFiles);
     }
     return this.send<CleanupOrphansResponse>(
       {
@@ -705,6 +711,10 @@ export class Client {
     if (req.fanout !== undefined) body.fanout = req.fanout;
     if (req.novel_only !== undefined) body.novel_only = req.novel_only;
     if (req.diversity !== undefined) body.diversity = req.diversity;
+    if (req.context_budget !== undefined) body.context_budget = req.context_budget;
+    if (req.min_score !== undefined) body.min_score = req.min_score;
+    if (req.min_score_on !== undefined) body.min_score_on = req.min_score_on;
+    if (req.recency !== undefined) body.recency = req.recency;
     return this.send<SearchResponse>(
       {
         method: "POST",
@@ -1010,6 +1020,8 @@ export class Client {
    * callers (evaluation runs, reranking stages, migrations). Capped at 128
    * queries per request. One query failing does not fail the batch: its
    * slot in the response carries `error` instead of `results`/`total`.
+   * `recency` is refused in a batch (400 for the whole batch). When an
+   * entry has `error` set, its `results` is null or absent.
    */
   async batchSearch(
     indexId: IndexID,
