@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.13.0/graphann-client-0.13.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.14.0/graphann-client-0.14.0.tgz
 ```
 
 ## Quickstart

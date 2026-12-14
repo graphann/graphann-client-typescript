@@ -4,6 +4,24 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.14.0 - 2026-12-14
+
+### Changed (breaking)
+
+- No type change in this SDK.
+
+### Added
+
+- Client-side validation before a search is sent, and for each query of a batch: `min_score_on` without `min_score`, `min_score` without a valid `min_score_on`, a non-finite `min_score`, and `context_budget.tokens` outside 1 to 32768 now fail at once. `client.search` and `client.batchSearch` throw `ValidationError`. The SDKs do not check the combinations that need server state.
+
+### Fixed
+
+- Servers before the GRAPH-392 fix send `"results": null` for a search, a related search and an org multi-search that find nothing. The server fix (commit 84de3121) is in server v4.151.90. Batch search is not affected: since server v4.91.35 a failed batch entry has `"results": []`, so the 0.13.0 note about batch `null` was wrong. `client.search` and `client.multiSearch` now return `results: []` for `null`. Before, `results` was `null` at run time, although the type says `results?:`.
+
+### Changed
+
+- AGENTS.md lists the options the server refuses together in one table, and explains `recency.half_life`, `recency.field` and `context`.
+
 ## 0.13.0 - 2026-12-14
 
 ### Added

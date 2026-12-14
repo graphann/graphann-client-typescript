@@ -7,7 +7,7 @@
  */
 
 import { LRUCache } from "./cache.js";
-import { GraphANNError } from "./errors.js";
+import { GraphANNError, ValidationError } from "./errors.js";
 import { request, type HTTPRequest } from "./http.js";
 import { type ClientOptions, resolveOptions, type ResolvedClientOptions } from "./options.js";
 import { Paginator } from "./pagination.js";
@@ -83,6 +83,7 @@ import type {
   RestoreBackupRequest,
   RestoreBackupResponse,
   SearchRequest,
+  SearchRequestBody,
   SearchResponse,
   SharedIndexListResponse,
   SwitchEmbeddingModelRequest,
@@ -693,6 +694,7 @@ export class Client {
     ) {
       throw new GraphANNError("search() requires `query`, `vector`, `vector_b64`, or `related_to`");
     }
+    validateSearchOptions(req);
     const body: Record<string, unknown> = {};
     if (req.query !== undefined) body.query = req.query;
     if (req.vector !== undefined) body.vector = req.vector;
@@ -715,7 +717,7 @@ export class Client {
     if (req.min_score !== undefined) body.min_score = req.min_score;
     if (req.min_score_on !== undefined) body.min_score_on = req.min_score_on;
     if (req.recency !== undefined) body.recency = req.recency;
-    return this.send<SearchResponse>(
+    const resp = await this.send<SearchResponse>(
       {
         method: "POST",
         path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(req.indexId)}/search`,
@@ -723,6 +725,8 @@ export class Client {
       },
       { ...opts, idempotent: true },
     );
+    // Servers before the GRAPH-392 fix send `"results": null` for no hits.
+    return { ...resp, results: resp.results ?? [] };
   }
 
   /** POST /v1/orgs/{orgID}/users/{userID}/search */
@@ -739,7 +743,7 @@ export class Client {
     if (req.start_time !== undefined) body.start_time = req.start_time;
     if (req.end_time !== undefined) body.end_time = req.end_time;
     if (req.distance_threshold !== undefined) body.distance_threshold = req.distance_threshold;
-    return this.send<MultiSearchResponse>(
+    const resp = await this.send<MultiSearchResponse>(
       {
         method: "POST",
         path: `/v1/orgs/${encodeURIComponent(req.orgId)}/users/${encodeURIComponent(req.userId)}/search`,
@@ -747,6 +751,7 @@ export class Client {
       },
       { ...opts, idempotent: true },
     );
+    return { ...resp, results: resp.results ?? [] };
   }
 
   // -------------------------------------------------------------------------
@@ -1021,7 +1026,7 @@ export class Client {
    * queries per request. One query failing does not fail the batch: its
    * slot in the response carries `error` instead of `results`/`total`.
    * `recency` is refused in a batch (400 for the whole batch). When an
-   * entry has `error` set, its `results` is null or absent.
+   * entry has `error` set, its `results` is empty.
    */
   async batchSearch(
     indexId: IndexID,
@@ -1029,6 +1034,7 @@ export class Client {
     opts: RequestOptions = {},
   ): Promise<BatchSearchResponse> {
     const tenantId = this.requireTenant(opts);
+    queries.forEach((q, i) => validateSearchOptions(q, `queries[${i}]`));
     return this.send<BatchSearchResponse>(
       {
         method: "POST",
@@ -1328,5 +1334,38 @@ export class Client {
       );
     }
     return tenantId;
+  }
+}
+/** Largest `context_budget.tokens` the server accepts; the smallest is 1. */
+const MAX_CONTEXT_BUDGET_TOKENS = 32768;
+
+/**
+ * Repeats the server checks that need only the request: `min_score` and
+ * `min_score_on` go together, `min_score` is finite, and `context_budget.tokens`
+ * is an integer within bounds. Throws {@link ValidationError} before anything is sent.
+ */
+function validateSearchOptions(
+  q: Pick<SearchRequestBody, "min_score" | "min_score_on" | "context_budget">,
+  where = "search",
+): void {
+  const fail = (msg: string): never => {
+    throw new ValidationError(`${where}: ${msg}`);
+  };
+  if (q.min_score === undefined) {
+    if (q.min_score_on !== undefined) fail("min_score_on requires min_score");
+  } else {
+    if (!Number.isFinite(q.min_score)) fail("min_score must be a finite number");
+    if (q.min_score_on !== "score" && q.min_score_on !== "rerank_score") {
+      fail('min_score requires min_score_on ("score" or "rerank_score")');
+    }
+  }
+  const tokens = q.context_budget?.tokens;
+  if (
+    q.context_budget !== undefined &&
+    (!Number.isInteger(tokens) ||
+      (tokens as number) < 1 ||
+      (tokens as number) > MAX_CONTEXT_BUDGET_TOKENS)
+  ) {
+    fail(`context_budget.tokens must be between 1 and ${MAX_CONTEXT_BUDGET_TOKENS}`);
   }
 }

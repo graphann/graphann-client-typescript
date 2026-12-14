@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { Client } from "../src/client.js";
+import { ValidationError } from "../src/errors.js";
 import type {
   CleanupOrphansResponse,
   ExternalChunkerRequest,
   ExternalChunkerResponse,
   IndexInfo,
+  SearchRequest,
   SearchResponse,
 } from "../src/types.js";
 
@@ -254,5 +256,72 @@ describe("cleanupOrphans stale_files", () => {
 
     await c.cleanupOrphans();
     expect(new URL(cap[1]!.url).search).toBe("");
+  });
+});
+
+describe("client-side option validation", () => {
+  const fixture = (): { cap: Captured[]; c: Client } => {
+    const cap: Captured[] = [];
+    return { cap, c: clientReturning({ results: [], total: 0, responses: [] }, cap) };
+  };
+
+  it.each([
+    [{ min_score_on: "score" }, "min_score_on requires min_score"],
+    [{ min_score: 0.3 }, "requires min_score_on"],
+    [{ min_score: 0.3, min_score_on: "cosine" }, "requires min_score_on"],
+    [{ min_score: Number.NaN, min_score_on: "score" }, "finite"],
+    [{ min_score: Number.POSITIVE_INFINITY, min_score_on: "score" }, "finite"],
+    [{ context_budget: { tokens: 0 } }, "between 1 and 32768"],
+    [{ context_budget: { tokens: 32769 } }, "between 1 and 32768"],
+    [{ context_budget: { tokens: 1.5 } }, "between 1 and 32768"],
+  ])("search refuses %j before sending", async (extra, message) => {
+    const { cap, c } = fixture();
+    const req = { indexId: "i1", query: "q", ...extra } as unknown as SearchRequest;
+    await expect(c.search(req)).rejects.toThrow(ValidationError);
+    await expect(c.search(req)).rejects.toThrow(message);
+    expect(cap).toHaveLength(0);
+  });
+
+  it.each([
+    [{ min_score: 0, min_score_on: "rerank_score" }],
+    [{ min_score: 0.3, min_score_on: "score" }],
+    [{ context_budget: { tokens: 1 } }],
+    [{ context_budget: { tokens: 32768 } }],
+  ])("search accepts %j", async (extra) => {
+    const { cap, c } = fixture();
+    await c.search({ indexId: "i1", query: "q", ...extra } as unknown as SearchRequest);
+    expect(cap).toHaveLength(1);
+  });
+
+  it("batchSearch names the offending query and sends nothing", async () => {
+    const { cap, c } = fixture();
+    await expect(
+      c.batchSearch("i1", [{ query: "ok" }, { query: "q", context_budget: { tokens: 40000 } }]),
+    ).rejects.toThrow("queries[1]: context_budget.tokens must be between 1 and 32768");
+    expect(cap).toHaveLength(0);
+    await c.batchSearch("i1", [{ query: "q", min_score: 0.4, min_score_on: "score" }]);
+    expect(cap).toHaveLength(1);
+  });
+});
+
+describe("results: null from servers before the GRAPH-392 fix", () => {
+  it.each<[string, Partial<SearchRequest>]>([
+    ["text", { query: "q" }],
+    ["vector", { vector: [0.1, 0.2] }],
+    ["related", { related_to: "doc-1" }],
+  ])("search normalises null results to [] (%s)", async (_name, extra) => {
+    const cap: Captured[] = [];
+    const c = clientReturning({ results: null, total: 0 }, cap);
+    const res = await c.search({ indexId: "i1", ...extra });
+    expect(res.results).toEqual([]);
+    expect(res.total).toBe(0);
+  });
+
+  it("multiSearch normalises null results to []", async () => {
+    const cap: Captured[] = [];
+    const c = clientReturning({ results: null, total: 0, query: "q", org_id: "o1" }, cap);
+    const res = await c.multiSearch({ orgId: "o1", userId: "u1", query: "q" });
+    expect(res.results).toEqual([]);
+    expect(res.org_id).toBe("o1");
   });
 });

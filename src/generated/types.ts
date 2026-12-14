@@ -1492,7 +1492,10 @@ export interface components {
     TenantQuotaResponse: {
       /** @description Storage quota in GB. 0 means no quota. */
       max_storage_gb: number;
-      /** @description Current on-disk usage in GB, refreshed periodically. */
+      /**
+       * Format: double
+       * @description Current on-disk usage in GB, refreshed periodically.
+       */
       used_storage_gb: number;
     };
     UpdateTenantQuotaRequest: {
@@ -2253,7 +2256,10 @@ export interface components {
        * @example 24h
        */
       half_life: string;
-      /** @description The boost for a row of age zero, in score units. It must be positive and finite. */
+      /**
+       * Format: double
+       * @description The boost for a row of age zero, in score units. It must be positive and finite.
+       */
       weight: number;
     };
     SearchRequest: {
@@ -2676,14 +2682,14 @@ export interface components {
        */
       index_size_bytes?: number;
       /**
-       * Format: float
+       * Format: double
        * @description raw_bytes / index_size_bytes (how many times smaller the index is than the raw float32 vectors). 0 before anything is persisted.
        */
       compression_ratio?: number;
       /** @description Rebuild advisory (live responses only): number of tombstoned chunks in the compacted base. Always 0 in the not-loaded fallback. */
       base_deleted_chunks?: number;
       /**
-       * Format: float
+       * Format: double
        * @description Rebuild advisory: fraction of the compacted base that is tombstoned (base_deleted_chunks / base size). Always 0 in the not-loaded fallback.
        */
       base_deleted_fraction?: number;
@@ -3170,7 +3176,7 @@ export interface components {
        *     embedding-endpoint switches say.
        */
       base_url?: string;
-      /** Format: float */
+      /** Format: double */
       temperature?: number;
       max_tokens?: number;
     };
@@ -3185,7 +3191,7 @@ export interface components {
       model?: string;
       api_key?: string;
       base_url?: string;
-      /** Format: float */
+      /** Format: double */
       temperature?: number;
       max_tokens?: number;
     };
