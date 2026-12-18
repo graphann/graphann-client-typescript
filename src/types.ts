@@ -71,6 +71,9 @@ export type IndexStatus = "pending" | "building" | "ready" | "error" | "deleted"
 
 export type IndexInfo = components["schemas"]["IndexInfo"];
 
+/** Index content summed over its shards. Set as `IndexInfo.cluster` on a cluster node. */
+export type ClusterIndexCounts = components["schemas"]["ClusterIndexCounts"];
+
 export type CompressionType = components["schemas"]["Compression"];
 
 export type CreateIndexRequest = components["schemas"]["CreateIndexRequest"];
@@ -281,6 +284,14 @@ export interface ListJobsOptions {
 }
 
 export type ListJobsResponse = components["schemas"]["JobListResponse"];
+
+/** Body of `GET /v1/jobs?scope=cluster`. A node that did not answer is in `nodes_down`. */
+export type ClusterJobsResponse = components["schemas"]["ClusterJobs"];
+
+export interface ListClusterJobsOptions {
+  status?: JobStatus;
+  limit?: number;
+}
 
 // ---------------------------------------------------------------------------
 // Cluster

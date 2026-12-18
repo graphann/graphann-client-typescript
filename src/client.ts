@@ -64,6 +64,8 @@ import type {
   ListDocumentsPage,
   ListIndexesResponse,
   ListJobsOptions,
+  ClusterJobsResponse,
+  ListClusterJobsOptions,
   ListJobsResponse,
   ListTenantsResponse,
   LiveIndexStats,
@@ -859,6 +861,24 @@ export class Client {
     }
     return this.send<ListJobsResponse>(
       { method: "GET", path, query },
+      { ...opts, idempotent: true },
+    );
+  }
+
+  /**
+   * GET /v1/jobs?scope=cluster. Merges the jobs of every cluster node, newest first.
+   * The server refuses a cursor with this scope, so the call returns one page. A node
+   * that does not answer is in `nodes_down` and the answer is `partial`.
+   */
+  async listClusterJobs(
+    args: ListClusterJobsOptions = {},
+    opts: RequestOptions = {},
+  ): Promise<ClusterJobsResponse> {
+    const query: Record<string, string | number | undefined> = { scope: "cluster" };
+    if (args.status !== undefined) query.status = args.status;
+    if (args.limit !== undefined) query.limit = args.limit;
+    return this.send<ClusterJobsResponse>(
+      { method: "GET", path: "/v1/jobs", query },
       { ...opts, idempotent: true },
     );
   }

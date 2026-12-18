@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.15.0/graphann-client-0.15.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.16.0/graphann-client-0.16.0.tgz
 ```
 
 ## Quickstart
@@ -166,7 +166,7 @@ Status mapping:
 | Indexes   | `listIndexes`, `createIndex`, `getIndex`, `deleteIndex`, `updateIndex`, `getIndexStatus`, `compactIndex`, `clearIndex`, `flushIndex`, `rebuildGraph`, `getLiveStats`, `compactAllIndexes` |
 | Documents | `addDocuments`, `importDocuments`, `listDocuments` (async iterator), `getDocument`, `deleteDocument`, `bulkDeleteDocuments`, `bulkDeleteByExternalIds`, `cleanupOrphans`, `getChunk`, `deleteChunks`, `getPendingStatus`, `processPending`, `clearPending`, `runIndexGC`, `runAdminGC` |
 | Search    | `search` (text via `query`, vector via `vector`, related via `related_to`/`hops`/`fanout`/`novel_only`/`diversity`), `batchSearch`, `multiSearch` |
-| Jobs      | `switchEmbeddingModel`, `getJob`, `listJobs` |
+| Jobs      | `switchEmbeddingModel`, `getJob`, `listJobs`, `listClusterJobs` |
 | Cluster   | `getClusterNodes`, `getClusterShards`, `getClusterHealth` |
 | LLM       | `getLLMSettings`, `updateLLMSettings`, `deleteLLMSettings` |
 | API keys  | `createAPIKey`, `listAPIKeys`, `revokeAPIKey` |
