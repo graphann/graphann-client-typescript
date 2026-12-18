@@ -564,8 +564,13 @@ export interface paths {
      *     invocation: it hands the index to the compaction scheduler, or
      *     runs the compaction directly when no scheduler is wired, and it
      *     returns 409 while a compaction of the index is in flight. It also
-     *     returns 409 for an index that nests sibling shards on the node and for
-     *     a replica that is still converging.
+     *     returns 409 for a replica that is still converging.
+     *
+     *     An index that nests sibling shards is compacted too. The call
+     *     compacts the index and then each sibling shard that this node
+     *     hosts. Each shard is queued under the key `<index_id>#<seq>`, and
+     *     the response lists these keys in `shards`. Each shard compacts from
+     *     its own rows, and the other shards stay unchanged.
      *
      *     The count trigger measures *pending delta chunks* — live plus
      *     tombstoned (`DeltaChunks + DeletedChunks`) — not tombstones alone.
@@ -600,7 +605,11 @@ export interface paths {
      * @description Queues every index owned by the tenant onto the compaction
      *     scheduler; indexes compact one at a time. An index already
      *     queued or in flight is reported in `skipped` rather than
-     *     re-queued. Requires the compaction scheduler to be wired --
+     *     re-queued. For an index that nests sibling shards, each sibling shard
+     *     that this node hosts is queued as well, under the key
+     *     `<index_id>#<seq>`. These keys appear in `queued` and `skipped`
+     *     next to the index ids, and `total_indexes` counts indexes only.
+     *     Requires the compaction scheduler to be wired --
      *     returns 409 otherwise ("this server was started without it").
      *     Track progress via `GET /v1/jobs`.
      */
@@ -927,6 +936,12 @@ export interface paths {
      *     with the node admin token sees every tenant's jobs. A caller without credentials, in the
      *     default auth mode, sees the jobs of tenants that hold no key. Supports `status`, `cursor`
      *     and `limit` query parameters.
+     *
+     *     In cluster mode, `scope=cluster` asks every node for its jobs with the caller's
+     *     credentials and merges the answers, newest first. Each job then names its `node`.
+     *     Jobs live in the memory of the node that runs them, so a node that does not answer
+     *     is listed in `nodes_down` and the answer is `partial`. `cursor` is refused with
+     *     `scope=cluster`. On a single node, `scope=cluster` returns the local list.
      */
     get: operations["listAllJobs"];
     put?: never;
@@ -1364,7 +1379,9 @@ export interface paths {
      * @description Provisions a new API key for a user inside the tenant. The
      *     plaintext token is returned EXACTLY ONCE in the `plaintext`
      *     field of the response — the server only persists its argon2id
-     *     hash. Lose the plaintext, rotate the key.
+     *     hash. Lose the plaintext, rotate the key. In a raft cluster the
+     *     catalog replicates the hash to every node. A cluster without raft
+     *     refuses the request with 403.
      */
     post: operations["createAPIKey"];
     delete?: never;
@@ -1386,7 +1403,8 @@ export interface paths {
     /**
      * Revoke an API key
      * @description Permanently deletes the named key. Returns 204 on success and
-     *     404 when the key was already revoked or never existed.
+     *     404 when the key was already revoked or never existed. In a raft
+     *     cluster the revoke reaches every node, and the key id cannot be used again.
      */
     delete: operations["revokeAPIKey"];
     options?: never;
@@ -1759,13 +1777,16 @@ export interface components {
       /** @enum {string} */
       status?: "pending" | "building" | "ready" | "error" | "deleted";
       error?: string;
+      /** @description In cluster mode, the cluster total when `cluster.shards_ok` is above zero. */
       num_docs?: number;
+      /** @description In cluster mode, the cluster total when `cluster.shards_ok` is above zero. */
       num_chunks?: number;
       dimension?: number;
       /** Format: date-time */
       created_at?: string;
       /** Format: date-time */
       updated_at?: string;
+      cluster?: components["schemas"]["ClusterIndexCounts"];
       /**
        * Format: date-time
        * @description Wall-clock time of the most recent successful compaction. Absent when the index
@@ -1848,6 +1869,24 @@ export interface components {
       chunker_timeout_ms?: number;
       /** @description Largest chunk count per document. Absent means 2000. */
       chunker_max_chunks?: number;
+    };
+    /**
+     * @description The content of one index summed over its shards in cluster mode. Each shard counts once,
+     *     from its most caught-up replica, so every node reports the same totals once the replicas
+     *     converge. Present only on index reads from a cluster node.
+     */
+    ClusterIndexCounts: {
+      /** Format: int64 */
+      documents: number;
+      /** Format: int64 */
+      chunks: number;
+      /** Format: int64 */
+      bytes: number;
+      shards_total: number;
+      /** @description Shards with at least one replica that answered. */
+      shards_ok: number;
+      /** @description True when a shard had no replica that answered, so the totals leave it out. */
+      partial: boolean;
     };
     /**
      * @description Body that the server POSTs to an index's `chunker_url`, one request per
@@ -2623,6 +2662,12 @@ export interface components {
        */
       status?: "compacting";
       message?: string;
+      /**
+       * @description Shard keys (`<index_id>#<seq>`) that this call queued next to the
+       *     index itself. Absent when this node hosts no sibling shard of
+       *     the index.
+       */
+      shards?: string[];
     };
     ClearResponse: {
       index_id?: string;
@@ -2938,6 +2983,24 @@ export interface components {
       total?: number;
       /** @description Cursor to pass back as `?cursor=` for the next page. */
       next_cursor?: string;
+    };
+    /** @description Body of `GET /v1/jobs?scope=cluster` on a cluster node. */
+    ClusterJobs: {
+      /** @description The jobs of every node that answered, newest first. */
+      jobs: (components["schemas"]["Job"] & {
+        /** @description The node that holds the job. */
+        node?: string;
+      })[];
+      /** @description Nodes that did not answer or sent an unreadable answer. */
+      nodes_down: string[];
+      /** @description Number of jobs in `jobs`. */
+      total: number;
+      /** @description Number of nodes that the cluster knows. */
+      nodes_total: number;
+      /** @description Number of nodes that answered. */
+      nodes_ok: number;
+      /** @description True when one or more nodes did not answer. */
+      partial: boolean;
     };
     /**
      * @description Body of `POST /v1/tenants/{tenantID}/indexes/{indexID}/gc`, written by
@@ -5005,8 +5068,8 @@ export interface operations {
        *     is mid-flight. Wait for the in-flight job to complete (poll
        *     `graphann_compaction_in_progress{index_id}` Prometheus gauge)
        *     and retry. The same status reports a compaction blocked
-       *     (`compaction blocked: <reason>`): the index nests sibling shards,
-       *     or its replica is converging.
+       *     (`compaction blocked: <reason>`) while the replica of the index
+       *     is converging.
        */
       409: {
         headers: {
@@ -5769,6 +5832,8 @@ export interface operations {
       query?: {
         /** @description Filter to one job status. */
         status?: "queued" | "running" | "completed" | "failed";
+        /** @description `cluster` merges the jobs of every cluster node. Any other value returns 400. */
+        scope?: "cluster";
         /**
          * @description Opaque cursor returned in `next_cursor` of a previous page. A
          *     cursor outside the job-ID character set or longer than 128
@@ -5787,13 +5852,15 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Job list. */
+      /** @description Job list. The cluster view with `scope=cluster` on a cluster node. */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["JobListResponse"];
+          "application/json":
+            | components["schemas"]["JobListResponse"]
+            | components["schemas"]["ClusterJobs"];
         };
       };
       400: components["responses"]["ValidationError"];
@@ -6604,8 +6671,22 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
       413: components["responses"]["PayloadTooLarge"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description In a raft cluster, the catalog took no API key command, for example during a leader election.
+       *     Nothing changed. Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   revokeAPIKey: {
@@ -6640,6 +6721,19 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description In a raft cluster, the catalog took no API key command, for example during a leader election.
+       *     Nothing changed. Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   getLLMSettings: {
