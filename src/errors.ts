@@ -80,13 +80,25 @@ export class RateLimitError extends GraphANNError {
 /** Validation failed (HTTP 400). */
 export class ValidationError extends GraphANNError {}
 
-/** Server-side failure (HTTP 5xx). */
+/**
+ * Server-side failure (HTTP 5xx).
+ *
+ * `retryAfter` is the parsed Retry-After header in milliseconds. It is set on
+ * HTTP 503 when the header is present, and `null` otherwise.
+ */
 export class ServerError extends GraphANNError {
   public readonly status: number;
+  public readonly retryAfter: number | null;
 
-  constructor(message: string, status: number, options: GraphANNErrorOptions = {}) {
+  constructor(
+    message: string,
+    status: number,
+    options: GraphANNErrorOptions = {},
+    retryAfter: number | null = null,
+  ) {
     super(message, options);
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -177,7 +189,12 @@ export function errorFromResponse(
       return new RateLimitError(message, context.retryAfter ?? null, opts);
     default:
       if (status >= 500 && status < 600) {
-        return new ServerError(message, status, opts);
+        return new ServerError(
+          message,
+          status,
+          opts,
+          status === 503 ? (context.retryAfter ?? null) : null,
+        );
       }
       return new UnexpectedStatusError(message, status, opts);
   }

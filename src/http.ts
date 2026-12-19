@@ -9,7 +9,13 @@
  * No business logic lives here — it's a transport concern.
  */
 
-import { errorFromResponse, GraphANNError, NetworkError, RateLimitError } from "./errors.js";
+import {
+  errorFromResponse,
+  GraphANNError,
+  NetworkError,
+  RateLimitError,
+  ServerError,
+} from "./errors.js";
 import type { ResolvedClientOptions } from "./options.js";
 import { computeBackoff, isRetryableStatus, parseRetryAfter, sleep } from "./retry.js";
 
@@ -81,6 +87,8 @@ export async function request<T>(opts: ResolvedClientOptions, req: HTTPRequest):
       // Compute the wait. Honor Retry-After when supplied.
       let waitMs: number;
       if (isRateLimit && err.retryAfter !== null) {
+        waitMs = err.retryAfter;
+      } else if (err instanceof ServerError && err.retryAfter !== null) {
         waitMs = err.retryAfter;
       } else {
         waitMs = computeBackoff(attempt, opts.initialBackoff, opts.maxBackoff);
