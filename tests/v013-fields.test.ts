@@ -259,6 +259,29 @@ describe("cleanupOrphans stale_files", () => {
   });
 });
 
+describe("cleanupOrphans reembed_spills", () => {
+  it("exposes the removed spill directories and tolerates their absence", async () => {
+    const withSpills = clientReturning(
+      {
+        removed: [],
+        freed_bytes: 7,
+        min_age: "1h0m0s",
+        dry_run: false,
+        reembed_spills: ["/data/.reembed-resume/t/i"],
+      },
+      [],
+    );
+    const res: CleanupOrphansResponse = await withSpills.cleanupOrphans();
+    expect(res.reembed_spills).toEqual(["/data/.reembed-resume/t/i"]);
+
+    const without = clientReturning(
+      { removed: [], freed_bytes: 0, min_age: "1h0m0s", dry_run: false },
+      [],
+    );
+    expect((await without.cleanupOrphans()).reembed_spills).toBeUndefined();
+  });
+});
+
 describe("client-side option validation", () => {
   const fixture = (): { cap: Captured[]; c: Client } => {
     const cap: Captured[] = [];

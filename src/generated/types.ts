@@ -1070,6 +1070,13 @@ export interface paths {
      *     `dry_run`, would remove. A file counts as stale when it is a regular
      *     file at least 24 h old (a longer `min_age` raises this) and no running
      *     or resumable shard transfer uses its directory.
+     *
+     *     The response also carries `reembed_spills`: the directories under
+     *     `<data-dir>/.reembed-resume` that the sweep removed or, under `dry_run`,
+     *     would remove. A spill goes when no running re-embed holds it, it is at
+     *     least `min_age` old, and either its index is gone from the catalog or it
+     *     is at least 30 days old. `GRAPHANN_SWEEP_REEMBED_SPILLS=0` turns the
+     *     hourly sweep of spills off.
      */
     post: operations["cleanupOrphans"];
     delete?: never;
@@ -1282,6 +1289,11 @@ export interface paths {
      *     registered-but-disabled deployment answers every backup route
      *     with 501 so clients can distinguish "backups are off" from
      *     "route missing" (404).
+     *
+     *     The server writes the index's in-memory rows to disk before the
+     *     snapshot, so rows that no compaction has covered yet are in the
+     *     backup. A snapshot with no data is refused with 400. It is never
+     *     stored.
      */
     post: operations["createBackup"];
     delete?: never;
@@ -3039,6 +3051,8 @@ export interface components {
       /** @description Echoes whether the sweep was a dry run. */
       dry_run: boolean;
       stale_files?: components["schemas"]["CleanupStaleFiles"];
+      /** @description Absolute paths of abandoned re-embed spill directories removed (or, under dry_run, that would be removed). */
+      reembed_spills?: string[];
     };
     /**
      * @description Result of the stale `.part` and temporary file sweep of
@@ -6491,7 +6505,8 @@ export interface operations {
         };
       };
       /**
-       * @description The request body is malformed, `dest_index` is missing, or
+       * @description The backup manifest holds no chunks, or the request body is
+       *     malformed, `dest_index` is missing, or
        *     `dest_index` is not a valid new index id: it must start
        *     with the `i_` prefix, the same format enforced when
        *     creating an index directly.

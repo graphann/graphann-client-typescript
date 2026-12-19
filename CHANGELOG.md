@@ -4,6 +4,16 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.0 - 2026-12-19
+
+### Added
+
+- `CleanupOrphansResponse.reembed_spills`: the abandoned re-embed spill directories that the server sweep removed. Under a dry run it lists the directories the sweep would remove. A response without the field leaves it `undefined`.
+
+### Changed
+
+- The vendored spec is from server commit `c28465a1`. It documents that a backup of an index with no data answers 400.
+
 ## 0.16.0 - 2026-12-18
 
 ### Added
