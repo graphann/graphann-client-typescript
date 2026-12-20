@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.18.0/graphann-client-0.18.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.0/graphann-client-0.19.0.tgz
 ```
 
 ## Quickstart
@@ -169,7 +169,7 @@ Status mapping:
 | Jobs      | `switchEmbeddingModel`, `getJob`, `listJobs`, `listClusterJobs` |
 | Cluster   | `getClusterNodes`, `getClusterShards`, `getClusterHealth` |
 | LLM       | `getLLMSettings`, `updateLLMSettings`, `deleteLLMSettings` |
-| API keys  | `createAPIKey`, `listAPIKeys`, `revokeAPIKey` |
+| API keys  | `createAPIKey`, `listAPIKeys`, `revokeAPIKey`, `deleteUser` |
 | Org sync  | `syncDocuments`, `listSharedIndexes`, `listUserIndexes`, `upsertResource` |
 | Backups   | `createBackup`, `listBackups`, `restoreBackup` (optional restored-index `name`), `deleteBackup` |
 | Admin     | `getEmbedSpaceAdmin`, `getAPIKeyStatus`, `listAllBackups` (keyset `next_cursor`), `getBackupStatus`, `getLicenseStatus`, `getLicenseAudit` |

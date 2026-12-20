@@ -8,7 +8,7 @@ current source (`src/client.ts`, `src/types.ts`, `src/options.ts`,
 ## Install
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.18.0/graphann-client-0.18.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.0/graphann-client-0.19.0.tgz
 ```
 
 ESM-first with a CommonJS fallback. Runs on Node 20+, Deno, Bun,
@@ -238,6 +238,9 @@ const { api_keys } = await client.listAPIKeys();
 // each item: { id, user_id?, name, created_at, last_used_at? } — no secret
 
 await client.revokeAPIKey(created.id);
+
+// Revoke every key of a user and remove the user record. 404 when the tenant has neither.
+await client.deleteUser("t_acme", "u_1");
 ```
 
 `user_id` is optional on creation. The list wrapper key is `api_keys`

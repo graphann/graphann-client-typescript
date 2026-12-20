@@ -1004,6 +1004,17 @@ export class Client {
     );
   }
 
+  /** DELETE /v1/tenants/{tid}/users/{userID} */
+  async deleteUser(tenantId: TenantID, userId: string, opts: RequestOptions = {}): Promise<void> {
+    await this.send<void>(
+      {
+        method: "DELETE",
+        path: `/v1/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}`,
+      },
+      opts,
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Resources (atomic upsert)
   // -------------------------------------------------------------------------

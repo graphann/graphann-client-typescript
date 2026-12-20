@@ -1424,6 +1424,33 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantID}/users/{userID}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete a user
+     * @description Revokes every API key that the user holds in this tenant and removes the
+     *     user record when the record belongs to this tenant. A user ID is a label on
+     *     an API key, so a user that only appears on keys is deleted too. Returns 204
+     *     on success. Returns 404 when the user has no record and no key in this
+     *     tenant, so a repeat of the call and the ID of a user of another tenant both
+     *     answer 404 and change nothing. In a raft cluster each revoke reaches every
+     *     node. A refused revoke (for example during a leader election) answers 503,
+     *     and a retry finishes the delete.
+     */
+    delete: operations["deleteUser"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/orgs/{orgID}/llm-settings": {
     parameters: {
       query?: never;
@@ -1623,8 +1650,7 @@ export interface components {
        *
        *     The EFFECTIVE chunk size actually used may be smaller than this
        *     value: it is also capped by the configured embedding model's
-       *     token limit (e.g. local_onnx's bundled models cap it around 512
-       *     bytes), so no chunk is ever built that the model would silently
+       *     token limit (for example, a local_onnx model with a short input limit), so no chunk is ever built that the model would silently
        *     truncate. This bound is independent of the [64, 8192] range
        *     checked here — it depends on which embedding model the index
        *     uses — so a chunk_size accepted by this validation can still be
@@ -3103,16 +3129,13 @@ export interface components {
       total: number;
     };
     /**
-     * @description Body of `GET /v1/admin/backups/status`. Mirrors
-     *     internal/backup.ScheduleStatus. `enabled`, `keep`, `runs_ok` and
-     *     `runs_failed` are always present in the response -- none of the
-     *     four carries `omitempty` on the Go struct, so they come back
-     *     zero-valued (`enabled: false`, `keep: 0`, `runs_ok: 0`,
+     * @description Body of `GET /v1/admin/backups/status`. `enabled`, `keep`, `runs_ok`
+     *     and `runs_failed` are always present in the response, so they come
+     *     back zero-valued (`enabled: false`, `keep: 0`, `runs_ok: 0`,
      *     `runs_failed: 0`) rather than omitted when no --backup-cron
      *     schedule is configured. Every other field (`schedule`,
      *     `interval_seconds`, `next_run`, `last_run`, `last_success`,
-     *     `last_run_ok`) is `omitempty` on the Go side and is absent until
-     *     the scheduler has actually populated it.
+     *     `last_run_ok`) is absent until the scheduler has populated it.
      */
     BackupScheduleStatus: {
       /** @description True once a scheduler is running (--backup-dir and --backup-cron both set). */
@@ -4531,7 +4554,7 @@ export interface operations {
          *           }
          *         },
          *         {
-         *           "content": "GraphANN achieves up to 95%+ storage savings at scale.",
+         *           "content": "GraphANN recomputes embeddings on demand.",
          *           "repo_id": "repo-123"
          *         }
          *       ]
@@ -6098,8 +6121,8 @@ export interface operations {
         content: {
           /**
            * @example {
-           *       "server_model": "bge-small-en-v1.5",
-           *       "server_dimension": 384,
+           *       "server_model": "embeddinggemma-2",
+           *       "server_dimension": 768,
            *       "server_embed_fingerprint": "fp_a1b2c3",
            *       "policy": "warn",
            *       "counts": {
@@ -6739,6 +6762,53 @@ export interface operations {
       /**
        * @description In a raft cluster, the catalog took no API key command, for example during a leader election.
        *     Nothing changed. Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  deleteUser: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /**
+         * @description Unique tenant identifier.
+         * @example t_acme
+         */
+        tenantID: components["parameters"]["tenantID"];
+        /**
+         * @description User identifier (for example `u_abc123`).
+         * @example u_abc123
+         */
+        userID: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description User deleted and keys revoked. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthorized"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      500: components["responses"]["InternalError"];
+      /**
+       * @description In a raft cluster, the catalog took no API key command, for example during a leader election.
+       *     Some keys of the user can already be revoked. Retry the request. Error code `service_unavailable`.
        */
       503: {
         headers: {

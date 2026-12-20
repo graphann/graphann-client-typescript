@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Client } from "../src/client.js";
-import { ConflictError, ServerError } from "../src/errors.js";
+import { ConflictError, NotFoundError, ServerError } from "../src/errors.js";
 
 function clientFor(status: number, code: string, headers: Record<string, string> = {}): Client {
   const fetchImpl = (() =>
@@ -46,5 +46,17 @@ describe("API key operations on a cluster", () => {
     const c = clientFor(500, "internal_error", { "retry-after": "3" });
     const err = await c.revokeAPIKey("k1").catch((e) => e);
     expect((err as ServerError).retryAfter).toBeNull();
+  });
+
+  it("deleteUser maps 404 to NotFoundError", async () => {
+    const c = clientFor(404, "not_found");
+    await expect(c.deleteUser("t1", "u_1")).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("deleteUser keeps Retry-After on 503", async () => {
+    const c = clientFor(503, "service_unavailable", { "retry-after": "3" });
+    const err = await c.deleteUser("t1", "u_1").catch((e) => e);
+    expect(err).toBeInstanceOf(ServerError);
+    expect((err as ServerError).retryAfter).toBe(3_000);
   });
 });

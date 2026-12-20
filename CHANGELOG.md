@@ -4,6 +4,16 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.19.0 - 2026-12-20
+
+### Added
+
+- `deleteUser(tenantId, userId)` deletes a user. It revokes every API key of the user in the tenant and removes the user record. It throws `NotFoundError` on HTTP 404 and `ServerError` with `retryAfter` on HTTP 503. A retry after a 503 finishes the delete.
+
+### Changed
+
+- The vendored spec is from server release v4.167.5 (commit `65f49a70`). It also holds the corrected `reembed_spills` and `Retry-After` text. The only contract change is the new operation `deleteUser`.
+
 ## 0.18.0 - 2026-12-19
 
 ### Added

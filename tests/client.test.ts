@@ -1305,6 +1305,21 @@ describe("API keys", () => {
     expect(method).toBe("DELETE");
     expect(path).toBe("/v1/tenants/t_default/api-keys/key_1");
   });
+
+  it("deleteUser issues DELETE on the user path and resolves to undefined on 204", async () => {
+    let method = "";
+    let path = "";
+    server.use(
+      http.delete(`${BASE}/v1/tenants/t_a/users/u%2F1`, ({ request }) => {
+        method = request.method;
+        path = new URL(request.url).pathname;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    await expect(newClient().deleteUser("t_a", "u/1")).resolves.toBeUndefined();
+    expect(method).toBe("DELETE");
+    expect(path).toBe("/v1/tenants/t_a/users/u%2F1");
+  });
 });
 
 describe("Tenant quota", () => {

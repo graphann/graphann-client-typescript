@@ -156,6 +156,7 @@ const CALLS: Record<string, Call> = {
   createAPIKey: (c) => c.createAPIKey({} as never),
   listAPIKeys: (c) => c.listAPIKeys(),
   revokeAPIKey: (c) => c.revokeAPIKey(P.keyID),
+  deleteUser: (c) => c.deleteUser(P.tenantID, P.userID),
   getLLMSettings: (c) => c.getLLMSettings(P.orgID),
   updateLLMSettings: (c) => c.updateLLMSettings(P.orgID, {}),
   deleteLLMSettings: (c) => c.deleteLLMSettings(P.orgID),
