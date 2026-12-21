@@ -75,7 +75,9 @@ export async function request<T>(opts: ResolvedClientOptions, req: HTTPRequest):
       const status =
         err instanceof RateLimitError ? 429 : ((err as { status?: number }).status ?? 0);
       const isNetwork = err instanceof NetworkError;
-      const retryable = isRateLimit || isNetwork || isRetryableStatus(status);
+      // A quota does not clear on retry, unlike a rate limit.
+      const isQuota = isRateLimit && err.code === "quota_exceeded";
+      const retryable = !isQuota && (isRateLimit || isNetwork || isRetryableStatus(status));
       if (!retryable || attempt >= opts.maxRetries) {
         opts.metricsHook?.(METRIC_REQUEST_END, Date.now() - startedAt, {
           ...labels,

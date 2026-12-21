@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.0/graphann-client-0.19.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.1/graphann-client-0.19.1.tgz
 ```
 
 ## Quickstart
@@ -189,7 +189,8 @@ Status mapping:
   are compressed with the platform's `CompressionStream`.
 - **Retry-After honoring**: HTTP 429 responses with a `Retry-After`
   header (delta-seconds or HTTP-date) defer the next attempt by the
-  exact amount the server requested.
+  exact amount the server requested. A 429 with the code `quota_exceeded`
+  is not retried.
 - **Exponential backoff with full jitter** on transient failures.
 
 ## Cancellation

@@ -1,6 +1,6 @@
 {
   "name": "@graphann/client",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Official TypeScript client SDK for GraphANN — storage-efficient vector database",
   "license": "SEE LICENSE IN LICENSE",
   "author": "GraphANN",

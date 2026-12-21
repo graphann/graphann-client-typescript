@@ -4748,6 +4748,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       413: components["responses"]["PayloadTooLarge"];
+      429: components["responses"]["QuotaExceeded"];
       500: components["responses"]["InternalError"];
       502: components["responses"]["BadGateway"];
       507: components["responses"]["InsufficientStorage"];
@@ -5649,6 +5650,7 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       413: components["responses"]["PayloadTooLarge"];
+      429: components["responses"]["QuotaExceeded"];
       500: components["responses"]["InternalError"];
       507: components["responses"]["InsufficientStorage"];
     };
