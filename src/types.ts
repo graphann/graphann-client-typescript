@@ -438,7 +438,11 @@ export interface ListAllBackupsOptions {
   cursor?: string;
 }
 
-export type RestoreBackupRequest = components["schemas"]["RestoreBackupRequest"];
+// Optional here because servers without the field reject it as unknown.
+export type RestoreBackupRequest = Omit<
+  components["schemas"]["RestoreBackupRequest"],
+  "apply_later_deletes"
+> & { apply_later_deletes?: boolean };
 
 export type RestoreBackupResponse = components["schemas"]["RestoreBackupResponse"];
 

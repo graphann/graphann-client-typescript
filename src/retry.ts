@@ -47,8 +47,7 @@ export function parseRetryAfter(
 /** True if the status code is one we should retry on. */
 export function isRetryableStatus(status: number): boolean {
   // Server-induced retryable: 408 (request timeout), 429 (rate limit),
-  // 502/503/504 (upstream issues). 5xx other than these is opaque to us;
-  // retrying them rarely helps but is configurable upstream.
+  // 502/503/504 (upstream issues). Retrying any other 5xx rarely helps.
   return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
 }
 

@@ -8,7 +8,7 @@ current source (`src/client.ts`, `src/types.ts`, `src/options.ts`,
 ## Install
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.1/graphann-client-0.19.1.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.20.0/graphann-client-0.20.0.tgz
 ```
 
 ESM-first with a CommonJS fallback. Runs on Node 20+, Deno, Bun,
@@ -25,7 +25,7 @@ const client = new Client({
   // nodeAdminToken: "...",            // sent as X-GraphANN-Admin-Token
   tenantId: "t_...",                   // default tenant for tenant-scoped calls
   timeout: 30_000,                     // ms, default 30000
-  maxRetries: 3,                       // 429/503/network, default 3
+  maxRetries: 3,                       // 408/429/502/503/504/network, default 3
 });
 ```
 
@@ -50,7 +50,7 @@ const tenant = await client.createTenant({ name: "acme" });
 ```ts
 const index = await client.createIndex({
   name: "docs",
-  compression: "pq",   // "none" | "scalar" | "binary" | "pq" | "recompute" | ""
+  compression: "pq",   // "scalar" | "binary" | "pq" | "recompute" | ""
   approximate: true,
 });
 // index.id is the index id used by the document and search calls
@@ -61,7 +61,7 @@ A fresh index has dimension 0; the first ingest fixes the dimension.
 ## Ingest text documents
 
 ```ts
-const res = await client.addDocuments(index.id, [
+const res = await client.addDocuments(index.id!, [
   { text: "first chunk of text", metadata: { src: "manual" } },
   { id: "doc-2", text: "second", upsert: true },
 ]);
@@ -81,7 +81,7 @@ batch is all-or-nothing: either every document carries a non-empty
 length must match the index dimension once it is fixed.
 
 ```ts
-await client.addDocuments(index.id, [
+await client.addDocuments(index.id!, [
   { id: "v-1", text: "label only", vector: [0.12, 0.04, /* ... */ -0.31] },
   { id: "v-2", text: "label only", vector: [0.55, -0.10, /* ... */ 0.02] },
 ]);
@@ -91,11 +91,11 @@ await client.addDocuments(index.id, [
 
 ```ts
 const out = await client.search({
-  indexId: index.id,
+  indexId: index.id!,
   query: "how do audit trails work?",
   k: 10,
 });
-for (const hit of out.results) {
+for (const hit of out.results ?? []) {
   console.log(hit.id, hit.score, hit.text);
 }
 ```
@@ -108,7 +108,7 @@ Rerank and `ef_search`:
 
 ```ts
 const reranked = await client.search({
-  indexId: index.id,
+  indexId: index.id!,
   query: "audit trail requirements",
   k: 10,
   rerank: true,       // no-op unless the server has --reranker-url; needs `query`
@@ -116,7 +116,7 @@ const reranked = await client.search({
   rerank_k: 10,       // results after rerank
   ef_search: 256,     // per-query HNSW beam width
 });
-for (const hit of reranked.results) {
+for (const hit of reranked.results ?? []) {
   // hit.rerank_score is set only when the server actually reranked this entry;
   // when set, it drives the result ordering. hit.score is always the cosine.
   console.log(hit.id, hit.rerank_score ?? hit.score);
@@ -135,7 +135,7 @@ Answer-grounding options (each sent only when set):
 - `min_score` drops results below a score; `min_score_on` (`score` or `rerank_score`) is required with it. The response gains `answerable` (false when nothing reached the threshold) and `min_score_applied` (false when `rerank_score` was asked but the reranker did not run, so results are unfiltered).
 - `recency` boosts fresh documents: `weight * 2^(-age/half_life)` is added to the score, where `age` comes from an RFC3339 string in the sidecar `field`. The response sets `recency_applied`.
 
-Options the server refuses together (each row is a 400 from the server source; wire names are shown, and the Go fields are CamelCase):
+Options the server refuses together (each row is a 400 from the server; wire names are shown):
 
 | Option | Refused with | Rule |
 |---|---|---|
@@ -172,7 +172,7 @@ Compatibility: an older server returns 400 for an option it does not know, becau
 
 ```ts
 const res = await client.search({
-  indexId: index.id,
+  indexId: index.id!,
   query: "refund policy",
   k: 20,
   context_budget: { tokens: 2000 },
@@ -215,9 +215,9 @@ the first search transparently triggers the pending build. Persist with
 
 ```ts
 for (const batch of batches) {
-  await client.addDocuments(index.id, { documents: batch, bulk: true });
+  await client.addDocuments(index.id!, { documents: batch, bulk: true });
 }
-const flush = await client.flushIndex(index.id); // { flushed: boolean }
+const flush = await client.flushIndex(index.id!); // { flushed: boolean }
 ```
 
 `rebuildGraph(indexId)` rebuilds the delta-HNSW graph for indexes
@@ -230,9 +230,9 @@ The created key's secret is returned ONCE as `plaintext` and is never
 re-readable. Store it on creation.
 
 ```ts
-const created = await client.createAPIKey({ name: "ci-runner", user_id: "u_1" });
+const created = await client.createAPIKey({ name: "ci-runner", user_id: "u_1", role: "admin" });
 // created: { id, name, user_id?, plaintext, created_at }
-console.log(created.plaintext); // the only time you can read it
+const secret = created.plaintext; // store it now: the only time you can read it. Do not print it
 
 const { api_keys } = await client.listAPIKeys();
 // each item: { id, user_id?, name, created_at, last_used_at? } — no secret
@@ -243,7 +243,8 @@ await client.revokeAPIKey(created.id);
 await client.deleteUser("t_acme", "u_1");
 ```
 
-`user_id` is optional on creation. The list wrapper key is `api_keys`
+The server requires `name` and `user_id` on creation, and `role` when
+`user_id` names no existing user. The list wrapper key is `api_keys`
 (not `keys`); list items never include the secret.
 
 ## Error handling
@@ -258,7 +259,7 @@ import {
 } from "@graphann/client";
 
 try {
-  await client.search({ indexId: index.id, query: "..." });
+  await client.search({ indexId: index.id!, query: "..." });
 } catch (err) {
   if (err instanceof RateLimitError) {
     // err.retryAfter holds the server-requested delay in ms
@@ -288,6 +289,12 @@ transport/abort `NetworkError`. `compactIndex` and `rebuildGraph` return
 - `bulk: true` data is not searchable until the graph is built. The first
   search triggers the pending build, but call `flushIndex` to persist and
   build explicitly when you control timing.
+- `getChunk(indexId, chunkId)` accepts the integer chunk ID or a UUID from
+  the ingest `chunk_ids`. A UUID stops working after compaction: the server
+  then answers 404 (`NotFoundError`). The response `chunk_id` is always the
+  integer ID. `deleteChunks` accepts integer IDs only.
+  On a sharded index a UUID can also answer 404 when another node holds the
+  chunk. Servers before v4.174.24 answer 400 to a UUID.
 - `deleteChunks(indexId, chunkIds)` takes a non-empty `number[]` and posts
   the ids in the request body; the path component is hardcoded to
   `.../chunks/0` (the server reads the ids from the body, not the path).

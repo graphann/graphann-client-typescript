@@ -9,8 +9,10 @@
 import { LRUCache } from "./cache.js";
 import { GraphANNError, ValidationError } from "./errors.js";
 import { request, type HTTPRequest } from "./http.js";
+import { nullListsAsEmpty } from "./lists.js";
 import { type ClientOptions, resolveOptions, type ResolvedClientOptions } from "./options.js";
 import { Paginator } from "./pagination.js";
+import { hideWhenPrinted } from "./redact.js";
 import { SingleFlight, stableHash } from "./singleflight.js";
 import type {
   AddDocumentsRequest,
@@ -107,7 +109,7 @@ export class Client {
   private generation = 0;
 
   constructor(options: ClientOptions) {
-    this.opts = resolveOptions(options);
+    this.opts = hideWhenPrinted(resolveOptions(options), "apiKey", "nodeAdminToken");
     this.singleflight = new SingleFlight<unknown>();
     this.cache = this.opts.cache
       ? new LRUCache<string, unknown>(this.opts.cacheSize, this.opts.cacheTTL)
@@ -148,9 +150,12 @@ export class Client {
 
   /** GET /v1/tenants */
   async listTenants(opts: RequestOptions = {}): Promise<ListTenantsResponse> {
-    return this.send<ListTenantsResponse>(
-      { method: "GET", path: "/v1/tenants" },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ListTenantsResponse>(
+        { method: "GET", path: "/v1/tenants" },
+        { ...opts, idempotent: true },
+      ),
+      "tenants",
     );
   }
 
@@ -216,9 +221,12 @@ export class Client {
   /** GET /v1/tenants/{tid}/indexes */
   async listIndexes(opts: RequestOptions = {}): Promise<ListIndexesResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<ListIndexesResponse>(
-      { method: "GET", path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes` },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ListIndexesResponse>(
+        { method: "GET", path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes` },
+        { ...opts, idempotent: true },
+      ),
+      "indexes",
     );
   }
 
@@ -297,12 +305,15 @@ export class Client {
    */
   async compactIndex(indexId: IndexID, opts: RequestOptions = {}): Promise<CompactIndexResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<CompactIndexResponse>(
-      {
-        method: "POST",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/compact`,
-      },
-      opts,
+    return nullListsAsEmpty(
+      await this.send<CompactIndexResponse>(
+        {
+          method: "POST",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/compact`,
+        },
+        opts,
+      ),
+      "shards",
     );
   }
 
@@ -372,7 +383,15 @@ export class Client {
   // Chunks
   // -------------------------------------------------------------------------
 
-  /** GET /v1/tenants/{tid}/indexes/{iid}/chunks/{chunkID} */
+  /**
+   * GET /v1/tenants/{tid}/indexes/{iid}/chunks/{chunkID}
+   *
+   * `chunkId` is the integer chunk ID, or a UUID from the `chunk_ids` that
+   * ingest returns. A UUID stops working when the server compacts the chunk:
+   * the call then throws `NotFoundError`. On a sharded index it can also throw
+   * `NotFoundError` when another node holds the chunk. Servers before v4.174.24
+   * answer 400 to a UUID. The `chunk_id` of the response is always the integer ID.
+   */
   async getChunk(
     indexId: IndexID,
     chunkId: number | string,
@@ -445,12 +464,15 @@ export class Client {
     opts: RequestOptions = {},
   ): Promise<ProcessPendingResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<ProcessPendingResponse>(
-      {
-        method: "POST",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/process`,
-      },
-      opts,
+    return nullListsAsEmpty(
+      await this.send<ProcessPendingResponse>(
+        {
+          method: "POST",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/process`,
+        },
+        opts,
+      ),
+      "chunk_ids",
     );
   }
 
@@ -490,13 +512,18 @@ export class Client {
     const body: Record<string, unknown> = { documents: req.documents };
     if (req.defer_save !== undefined) body.defer_save = req.defer_save;
     if (req.bulk !== undefined) body.bulk = req.bulk;
-    return this.send<AddDocumentsResponse>(
-      {
-        method: "POST",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/documents`,
-        body,
-      },
-      opts,
+    return nullListsAsEmpty(
+      await this.send<AddDocumentsResponse>(
+        {
+          method: "POST",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/documents`,
+          body,
+        },
+        opts,
+      ),
+      "chunk_ids",
+      "external_ids",
+      "warnings",
     );
   }
 
@@ -507,13 +534,16 @@ export class Client {
     opts: RequestOptions = {},
   ): Promise<ImportDocumentsResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<ImportDocumentsResponse>(
-      {
-        method: "POST",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/import`,
-        body: { documents },
-      },
-      opts,
+    return nullListsAsEmpty(
+      await this.send<ImportDocumentsResponse>(
+        {
+          method: "POST",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/import`,
+          body: { documents },
+        },
+        opts,
+      ),
+      "document_ids",
     );
   }
 
@@ -557,12 +587,15 @@ export class Client {
     opts: RequestOptions = {},
   ): Promise<GetDocumentResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<GetDocumentResponse>(
-      {
-        method: "GET",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/documents/${encodeURIComponent(String(documentId))}`,
-      },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<GetDocumentResponse>(
+        {
+          method: "GET",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/documents/${encodeURIComponent(String(documentId))}`,
+        },
+        { ...opts, idempotent: true },
+      ),
+      "chunks",
     );
   }
 
@@ -648,7 +681,7 @@ export class Client {
     if (opts.staleFiles !== undefined) {
       query.stale_files = String(opts.staleFiles);
     }
-    return this.send<CleanupOrphansResponse>(
+    const resp = await this.send<CleanupOrphansResponse>(
       {
         method: "POST",
         path: "/v1/admin/cleanup-orphans",
@@ -656,6 +689,10 @@ export class Client {
       },
       opts,
     );
+    const out = nullListsAsEmpty(resp, "removed", "reembed_spills");
+    return out.stale_files
+      ? { ...out, stale_files: nullListsAsEmpty(out.stale_files, "removed") }
+      : out;
   }
 
   /**
@@ -727,8 +764,7 @@ export class Client {
       },
       { ...opts, idempotent: true },
     );
-    // Servers before the GRAPH-392 fix send `"results": null` for no hits.
-    return { ...resp, results: resp.results ?? [] };
+    return { ...nullListsAsEmpty(resp, "degraded_shards"), results: resp.results ?? [] };
   }
 
   /** POST /v1/orgs/{orgID}/users/{userID}/search */
@@ -786,12 +822,15 @@ export class Client {
     orgId: string,
     opts: RequestOptions = {},
   ): Promise<SharedIndexListResponse> {
-    return this.send<SharedIndexListResponse>(
-      {
-        method: "GET",
-        path: `/v1/orgs/${encodeURIComponent(orgId)}/shared/indexes`,
-      },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<SharedIndexListResponse>(
+        {
+          method: "GET",
+          path: `/v1/orgs/${encodeURIComponent(orgId)}/shared/indexes`,
+        },
+        { ...opts, idempotent: true },
+      ),
+      "indexes",
     );
   }
 
@@ -801,12 +840,15 @@ export class Client {
     userId: string,
     opts: RequestOptions = {},
   ): Promise<OrgIndexListResponse> {
-    return this.send<OrgIndexListResponse>(
-      {
-        method: "GET",
-        path: `/v1/orgs/${encodeURIComponent(orgId)}/users/${encodeURIComponent(userId)}/indexes`,
-      },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<OrgIndexListResponse>(
+        {
+          method: "GET",
+          path: `/v1/orgs/${encodeURIComponent(orgId)}/users/${encodeURIComponent(userId)}/indexes`,
+        },
+        { ...opts, idempotent: true },
+      ),
+      "indexes",
     );
   }
 
@@ -859,9 +901,12 @@ export class Client {
       const tenantId = args.tenantId ?? this.requireTenant(opts);
       path = `/v1/tenants/${encodeURIComponent(tenantId)}/jobs`;
     }
-    return this.send<ListJobsResponse>(
-      { method: "GET", path, query },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ListJobsResponse>(
+        { method: "GET", path, query },
+        { ...opts, idempotent: true },
+      ),
+      "jobs",
     );
   }
 
@@ -877,9 +922,13 @@ export class Client {
     const query: Record<string, string | number | undefined> = { scope: "cluster" };
     if (args.status !== undefined) query.status = args.status;
     if (args.limit !== undefined) query.limit = args.limit;
-    return this.send<ClusterJobsResponse>(
-      { method: "GET", path: "/v1/jobs", query },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ClusterJobsResponse>(
+        { method: "GET", path: "/v1/jobs", query },
+        { ...opts, idempotent: true },
+      ),
+      "jobs",
+      "nodes_down",
     );
   }
 
@@ -889,18 +938,25 @@ export class Client {
 
   /** GET /v1/cluster/nodes (Admin) */
   async getClusterNodes(opts: RequestOptions = {}): Promise<ClusterNodesResponse> {
-    return this.send<ClusterNodesResponse>(
-      { method: "GET", path: "/v1/cluster/nodes" },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ClusterNodesResponse>(
+        { method: "GET", path: "/v1/cluster/nodes" },
+        { ...opts, idempotent: true },
+      ),
+      "nodes",
     );
   }
 
   /** GET /v1/cluster/shards (Admin) */
   async getClusterShards(opts: RequestOptions = {}): Promise<ClusterShardsResponse> {
-    return this.send<ClusterShardsResponse>(
+    const resp = await this.send<ClusterShardsResponse>(
       { method: "GET", path: "/v1/cluster/shards" },
       { ...opts, idempotent: true },
     );
+    const out = nullListsAsEmpty(resp, "shards");
+    return out.shards
+      ? { ...out, shards: out.shards.map((s) => nullListsAsEmpty(s, "replicas")) }
+      : out;
   }
 
   /** GET /v1/cluster/health */
@@ -914,8 +970,7 @@ export class Client {
   // -------------------------------------------------------------------------
   // LLM Settings (org-scoped)
   //
-  // Server route is /v1/orgs/{orgID}/llm-settings — the older /settings/llm
-  // path was removed before the SDK shipped. Updates are partial-merge via
+  // Server route is /v1/orgs/{orgID}/llm-settings. Updates are partial-merge via
   // PATCH; pass only the fields you want to change. DELETE resets to
   // server defaults.
   // -------------------------------------------------------------------------
@@ -970,7 +1025,7 @@ export class Client {
     const tenantId = req.tenantId ?? this.requireTenant(opts);
     const body: Record<string, unknown> = { name: req.name, user_id: req.user_id };
     if (req.role !== undefined) body.role = req.role;
-    return this.send<APIKey>(
+    const key = await this.send<APIKey>(
       {
         method: "POST",
         path: `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys`,
@@ -978,17 +1033,21 @@ export class Client {
       },
       opts,
     );
+    return hideWhenPrinted(key, "plaintext");
   }
 
   /** GET /v1/tenants/{tid}/api-keys */
   async listAPIKeys(opts: RequestOptions = {}): Promise<ListAPIKeysResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<ListAPIKeysResponse>(
-      {
-        method: "GET",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys`,
-      },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ListAPIKeysResponse>(
+        {
+          method: "GET",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+        },
+        { ...opts, idempotent: true },
+      ),
+      "api_keys",
     );
   }
 
@@ -1066,7 +1125,7 @@ export class Client {
   ): Promise<BatchSearchResponse> {
     const tenantId = this.requireTenant(opts);
     queries.forEach((q, i) => validateSearchOptions(q, `queries[${i}]`));
-    return this.send<BatchSearchResponse>(
+    const resp = await this.send<BatchSearchResponse>(
       {
         method: "POST",
         path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/search/batch`,
@@ -1074,6 +1133,10 @@ export class Client {
       },
       { ...opts, idempotent: true },
     );
+    const out = nullListsAsEmpty(resp, "responses");
+    return out.responses
+      ? { ...out, responses: out.responses.map((r) => nullListsAsEmpty(r, "results")) }
+      : out;
   }
 
   // -------------------------------------------------------------------------
@@ -1091,12 +1154,16 @@ export class Client {
    */
   async compactAllIndexes(opts: RequestOptions = {}): Promise<CompactAllResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<CompactAllResponse>(
-      {
-        method: "POST",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/compact-all`,
-      },
-      opts,
+    return nullListsAsEmpty(
+      await this.send<CompactAllResponse>(
+        {
+          method: "POST",
+          path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/compact-all`,
+        },
+        opts,
+      ),
+      "queued",
+      "skipped",
     );
   }
 
@@ -1132,7 +1199,7 @@ export class Client {
   async getLicenseAudit(limit?: number, opts: RequestOptions = {}): Promise<LicenseAuditEvent[]> {
     const query: Record<string, number | undefined> = {};
     if (limit !== undefined) query.limit = limit;
-    return this.send<LicenseAuditEvent[]>(
+    const events = await this.send<LicenseAuditEvent[] | null>(
       {
         method: "GET",
         path: "/v1/license/audit",
@@ -1141,6 +1208,7 @@ export class Client {
       },
       { ...opts, idempotent: true },
     );
+    return events ?? [];
   }
 
   // -------------------------------------------------------------------------
@@ -1156,9 +1224,12 @@ export class Client {
    * loaded). `sum(counts.values())` always equals `indexes.length`.
    */
   async getEmbedSpaceAdmin(opts: RequestOptions = {}): Promise<EmbedSpaceAdminResponse> {
-    return this.send<EmbedSpaceAdminResponse>(
-      { method: "GET", path: "/v1/admin/embed-space" },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<EmbedSpaceAdminResponse>(
+        { method: "GET", path: "/v1/admin/embed-space" },
+        { ...opts, idempotent: true },
+      ),
+      "indexes",
     );
   }
 
@@ -1170,9 +1241,12 @@ export class Client {
    * Never returns key material.
    */
   async getAPIKeyStatus(opts: RequestOptions = {}): Promise<APIKeyStatusResponse> {
-    return this.send<APIKeyStatusResponse>(
-      { method: "GET", path: "/v1/admin/api-key-status" },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<APIKeyStatusResponse>(
+        { method: "GET", path: "/v1/admin/api-key-status" },
+        { ...opts, idempotent: true },
+      ),
+      "tenants",
     );
   }
 
@@ -1183,29 +1257,32 @@ export class Client {
   /**
    * POST /v1/tenants/{tid}/indexes/{iid}/backups
    *
-   * Snapshots the index into the server's configured filesystem backup
-   * storage and returns the new backup id plus its manifest. Only mounted
-   * when the server was started with `--backup-dir`; throws (HTTP 501,
-   * `NotImplementedError`-shaped) otherwise so callers can distinguish
-   * "backups are off" from "route missing" (404).
+   * Snapshots the index into the server's configured backup storage and
+   * returns the new backup id plus its manifest. Only mounted with
+   * `--backup-dir` or `--backup-s3-bucket`. HTTP 501 means backups are
+   * disabled; 404 means the route is missing.
    */
   async createBackup(indexId: IndexID, opts: RequestOptions = {}): Promise<CreateBackupResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<CreateBackupResponse>(
+    const resp = await this.send<CreateBackupResponse>(
       {
         method: "POST",
         path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/backups`,
       },
       opts,
     );
+    return resp.manifest ? { ...resp, manifest: nullListsAsEmpty(resp.manifest, "chunks") } : resp;
   }
 
   /** GET /v1/tenants/{tid}/backups — every backup summary for the tenant. */
   async listBackups(opts: RequestOptions = {}): Promise<ListBackupsResponse> {
     const tenantId = this.requireTenant(opts);
-    return this.send<ListBackupsResponse>(
-      { method: "GET", path: `/v1/tenants/${encodeURIComponent(tenantId)}/backups` },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<ListBackupsResponse>(
+        { method: "GET", path: `/v1/tenants/${encodeURIComponent(tenantId)}/backups` },
+        { ...opts, idempotent: true },
+      ),
+      "backups",
     );
   }
 
@@ -1258,7 +1335,7 @@ export class Client {
    *
    * Cross-tenant backup list with tenant/index display names, newest first.
    * Keyset-paged: pass the previous `next_cursor` as `cursor`; it is empty on
-   * the last page. Only mounted when the server runs with `--backup-dir`.
+   * the last page. Only mounted when the server has backup storage configured.
    */
   async listAllBackups(
     args: ListAllBackupsOptions = {},
@@ -1269,9 +1346,12 @@ export class Client {
     if (args.indexId !== undefined) query.index_id = args.indexId;
     if (args.limit !== undefined) query.limit = args.limit;
     if (args.cursor !== undefined) query.cursor = args.cursor;
-    return this.send<AdminBackupList>(
-      { method: "GET", path: "/v1/admin/backups", query },
-      { ...opts, idempotent: true },
+    return nullListsAsEmpty(
+      await this.send<AdminBackupList>(
+        { method: "GET", path: "/v1/admin/backups", query },
+        { ...opts, idempotent: true },
+      ),
+      "backups",
     );
   }
 
@@ -1279,8 +1359,8 @@ export class Client {
    * GET /v1/admin/backups/status
    *
    * State of the scheduled backup loop; `enabled` is false when no
-   * `--backup-cron` schedule is configured. Only mounted when the server
-   * runs with `--backup-dir`.
+   * `--backup-cron` schedule is configured. Only mounted when the server has
+   * backup storage configured.
    */
   async getBackupStatus(opts: RequestOptions = {}): Promise<BackupScheduleStatus> {
     return this.send<BackupScheduleStatus>(

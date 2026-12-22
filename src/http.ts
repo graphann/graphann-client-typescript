@@ -3,7 +3,7 @@
  *   - timeout via composed `AbortController`
  *   - automatic gzip of large request bodies via `CompressionStream`
  *   - JSON encode/decode
- *   - retry policy (Retry-After + exp backoff + jitter on 429/5xx/network)
+ *   - retry policy (Retry-After + exp backoff + jitter on 408/429/502/503/504/network)
  *   - error mapping (HTTP status → SDK error class)
  *
  * No business logic lives here — it's a transport concern.
@@ -29,8 +29,6 @@ export interface HTTPRequest {
   signal?: AbortSignal;
   headers?: Record<string, string>;
   timeoutMs?: number;
-  /** Coalescing key — when set, callers in the http layer share a single fetch. Higher layers manage it. */
-  // (kept here for documentation; actual coalescing happens in client.ts)
 }
 
 const METRIC_REQUEST_START = "request.start";
@@ -245,6 +243,15 @@ function buildUrl(
   query?: Record<string, string | number | boolean | undefined>,
 ): string {
   const safePath = path.startsWith("/") ? path : `/${path}`;
+  // `new URL` resolves dot segments, so an ID of ".." would address another
+  // resource. IDs are escaped, so such a segment can come only from the whole ID.
+  const bad = safePath
+    .slice(1)
+    .split("/")
+    .find((s) => s === "" || s === "." || s === "..");
+  if (bad !== undefined) {
+    throw new GraphANNError(`ID ${JSON.stringify(bad)} is not valid in a URL path`);
+  }
   const url = new URL(baseUrl + safePath);
   if (query) {
     for (const [k, v] of Object.entries(query)) {

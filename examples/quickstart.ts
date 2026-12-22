@@ -3,7 +3,7 @@
  *
  * Steps:
  *   1. Health probe
- *   2. Create a tenant (idempotent by ID)
+ *   2. Create a tenant with an explicit ID
  *   3. Create an index
  *   4. Mint an API key (forward-looking — current dev server is permissive)
  *   5. Ingest 10 small documents
@@ -12,56 +12,76 @@
  *   8. Re-search after the swap
  *
  * Run with:
- *   GRAPHANN_BASE_URL=http://localhost:38888 npx tsx examples/quickstart.ts
+ *   GRAPHANN_BASE_URL=http://localhost:38888 \
+ *   GRAPHANN_ADMIN_KEY=<node admin token> \
+ *     npx tsx examples/quickstart.ts
+ *
+ * GRAPHANN_ADMIN_KEY is optional on a server without authentication.
+ * Set both GRAPHANN_TENANT_ID and GRAPHANN_API_KEY to use an existing tenant.
+ * The example then ignores GRAPHANN_ADMIN_KEY and creates no tenant or key.
  */
 
-import { Client, RateLimitError, GraphANNError } from "../src/index.js";
+import { Client, RateLimitError, GraphANNError, type ClientOptions } from "../src/index.js";
 
 const baseUrl = process.env["GRAPHANN_BASE_URL"] ?? "http://localhost:38888";
-const apiKey = process.env["GRAPHANN_API_KEY"] ?? "";
+const tenantId = process.env["GRAPHANN_TENANT_ID"];
+const apiKey = process.env["GRAPHANN_API_KEY"];
+const existing = tenantId && apiKey ? { tenantId, apiKey } : undefined;
+const nodeAdminToken = process.env["GRAPHANN_ADMIN_KEY"];
 
 async function main(): Promise<void> {
-  const client = new Client({
-    baseUrl,
-    apiKey,
-    timeout: 30_000,
-    maxRetries: 3,
-    metricsHook: (name, value, labels) => {
-      if (name === "request.end") {
-        console.log(`[metric] ${name} ${value}ms ${JSON.stringify(labels)}`);
-      }
-    },
-  });
+  const newClient = (auth: Pick<ClientOptions, "apiKey" | "nodeAdminToken" | "tenantId">): Client =>
+    new Client({
+      baseUrl,
+      ...auth,
+      timeout: 30_000,
+      maxRetries: 3,
+      metricsHook: (name, value, labels) => {
+        if (name === "request.end") {
+          console.log(`[metric] ${name} ${value}ms ${JSON.stringify(labels)}`);
+        }
+      },
+    });
+  let client = newClient(existing ?? (nodeAdminToken ? { nodeAdminToken } : {}));
 
   // 1. Health
   const health = await client.health();
   console.log(`Server: ${health.status}`);
 
-  // 2. Create tenant (idempotent via explicit ID).
-  const tenantId = "t_quickstart";
-  const tenant = await client.createTenant({ id: tenantId, name: "Quickstart" });
+  // 2. Create a tenant. An existing ID answers 409 without the node admin token.
+  const tenant = existing
+    ? await client.getTenant(existing.tenantId)
+    : await client.createTenant({
+        id: `t_quickstart_${Date.now().toString(36)}`,
+        name: "Quickstart",
+      });
   console.log(`Tenant: ${tenant.id}`);
 
   // 3. Create index.
   const index = await client.createIndex(
-    { id: "i_quickstart", name: "demo", description: "Quickstart index" },
+    { name: "demo", description: "Quickstart index" },
     { tenantId: tenant.id },
   );
   console.log(`Index: ${index.id}`);
 
   // 4. Mint an API key. The plaintext secret is returned ONCE on creation
-  //    and is never re-readable, so capture it here.
-  try {
-    const key = await client.createAPIKey(
-      { name: "quickstart", user_id: "u_quickstart" },
-      { tenantId: tenant.id },
-    );
-    console.log(`API key id=${key.id} plaintext=${key.plaintext}`);
-  } catch (err) {
-    if (err instanceof GraphANNError) {
-      console.warn(`createAPIKey failed: ${err.message}`);
-    } else {
-      throw err;
+  //    and is never re-readable, so capture it here. Do not print it.
+  if (!existing) {
+    try {
+      const key = await client.createAPIKey(
+        // A new user_id needs a role.
+        { name: "quickstart", user_id: "u_quickstart", role: "admin" },
+        { tenantId: tenant.id },
+      );
+      console.log(`API key id=${key.id}`);
+      // A tenant with a key refuses requests that have none.
+      if (key.plaintext) client = newClient({ apiKey: key.plaintext, tenantId: tenant.id });
+    } catch (err) {
+      if (err instanceof GraphANNError) {
+        console.warn(`createAPIKey failed: ${err.message}`);
+      } else {
+        throw err;
+      }
     }
   }
 

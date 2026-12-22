@@ -24,7 +24,7 @@ export interface ClientOptions {
   /** Default request timeout, in ms. Default: `30000`. */
   timeout?: number;
 
-  /** Maximum retry attempts on 429/503/network errors. Default: `3`. */
+  /** Maximum retry attempts on 408/429/502/503/504 and network errors. Default: `3`. */
   maxRetries?: number;
 
   /** Initial backoff delay in ms; doubled on each retry up to `maxBackoff`. */
@@ -92,7 +92,7 @@ export interface ResolvedClientOptions {
 }
 
 /** SDK version. Update on every release. */
-export const SDK_VERSION = "0.19.1";
+export const SDK_VERSION = "0.20.0";
 
 /** Best-effort runtime/platform detection for the User-Agent string. */
 function detectRuntime(): { runtime: string; platform: string } {

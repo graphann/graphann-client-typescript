@@ -7,10 +7,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { Client } from "../src/client.js";
+import { GraphANNError } from "../src/errors.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LOCAL_SPEC = join(HERE, "..", "api", "openapi", "spec.yaml");
@@ -47,7 +48,7 @@ interface Recorded {
   path: string;
 }
 
-function recordingClient(log: Recorded[]): Client {
+function recordingClient(log: Recorded[], tenantId = "t1"): Client {
   const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
@@ -59,7 +60,7 @@ function recordingClient(log: Recorded[]): Client {
   }) as typeof fetch;
   return new Client({
     baseUrl: "http://graphann.test",
-    tenantId: "t1",
+    tenantId,
     maxRetries: 0,
     fetch: fetchImpl,
   });
@@ -195,4 +196,39 @@ describe("spec operation coverage", () => {
       expect(log[0]).toEqual({ method: op.method, path: expandTemplate(op.template) });
     });
   }
+});
+
+describe("path IDs", () => {
+  const original = { ...P };
+  afterEach(() => void Object.assign(P, original));
+
+  const cases = loadSpecOps().flatMap((op) =>
+    [...op.template.matchAll(/\{(\w+)\}/g)]
+      .map((m) => ({ op, param: m[1] as keyof typeof P }))
+      // deleteChunks sends the placeholder 0 and carries the IDs in the body.
+      .filter(({ param }) => !(op.operationId === "deleteChunk" && param === "chunkID")),
+  );
+
+  it.each(cases)("$op.operationId: $param stays one path segment", async ({ op, param }) => {
+    const call = CALLS[op.operationId];
+    if (!call) throw new Error(`no SDK call for ${op.operationId}`);
+    const log: Recorded[] = [];
+    for (const value of ["#", "?", "/", "../", "../../t_2", "%2e%2e"]) {
+      P[param] = value;
+      log.length = 0;
+      await call(recordingClient(log, P.tenantID));
+      const want = op.template.replace(/\{(\w+)\}/g, (_, name: string) =>
+        encodeURIComponent(P[name as keyof typeof P]),
+      );
+      expect(log[0]?.path).toBe(want);
+    }
+    for (const value of ["", ".", ".."]) {
+      P[param] = value;
+      log.length = 0;
+      await expect((async () => call(recordingClient(log, P.tenantID)))()).rejects.toThrow(
+        GraphANNError,
+      );
+      expect(log).toEqual([]);
+    }
+  });
 });

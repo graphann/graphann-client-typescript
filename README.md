@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.19.1/graphann-client-0.19.1.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.20.0/graphann-client-0.20.0.tgz
 ```
 
 ## Quickstart
@@ -52,14 +52,14 @@ const reranked = await client.search({
   candidate_k: 50,     // HNSW pool fed to reranker (default max(4*k, 50))
   rerank_k: 10,        // post-rerank result count (default k)
 });
-for (const hit of reranked.results) {
+for (const hit of reranked.results ?? []) {
   // hit.score is always the cosine similarity. hit.rerank_score is
   // defined only when the server actually reranked this entry — and
   // when set, it drives the result ordering.
   if (hit.rerank_score !== undefined) {
-    console.log(`${hit.id}: rerank=${hit.rerank_score.toFixed(3)} cosine=${hit.score.toFixed(3)}`);
+    console.log(`${hit.id}: rerank=${hit.rerank_score.toFixed(3)} cosine=${hit.score?.toFixed(3)}`);
   } else {
-    console.log(`${hit.id}: cosine=${hit.score.toFixed(3)}`);
+    console.log(`${hit.id}: cosine=${hit.score?.toFixed(3)}`);
   }
 }
 
@@ -78,7 +78,23 @@ const r = await client.search({ indexId: "i_...", query: "..." }, { signal: ctrl
 ```
 
 A complete end-to-end example lives in
-[`examples/quickstart.ts`](./examples/quickstart.ts).
+[`examples/quickstart.ts`](./examples/quickstart.ts):
+
+```bash
+GRAPHANN_BASE_URL=http://localhost:38888 \
+GRAPHANN_ADMIN_KEY=<node admin token> \
+npx tsx examples/quickstart.ts
+```
+
+Set `GRAPHANN_ADMIN_KEY` when the server requires the node admin token to
+create a tenant. This is the case with `--strict-auth`, or when an admin token
+is configured and any tenant has a key. The example creates the tenant
+with the token, mints a tenant key and then uses only that key. It ignores the
+token when you set both `GRAPHANN_TENANT_ID` and `GRAPHANN_API_KEY`.
+
+The node admin token passes every tenant check on the node, so it reads and
+changes the data of all tenants. Keep it with the operator, and give
+applications a tenant key. The server answers 401 to a wrong token.
 
 ## Configuration
 
@@ -171,7 +187,7 @@ Status mapping:
 | LLM       | `getLLMSettings`, `updateLLMSettings`, `deleteLLMSettings` |
 | API keys  | `createAPIKey`, `listAPIKeys`, `revokeAPIKey`, `deleteUser` |
 | Org sync  | `syncDocuments`, `listSharedIndexes`, `listUserIndexes`, `upsertResource` |
-| Backups   | `createBackup`, `listBackups`, `restoreBackup` (optional restored-index `name`), `deleteBackup` |
+| Backups   | `createBackup`, `listBackups`, `restoreBackup` (optional restored-index `name` and `apply_later_deletes`), `deleteBackup` |
 | Admin     | `getEmbedSpaceAdmin`, `getAPIKeyStatus`, `listAllBackups` (keyset `next_cursor`), `getBackupStatus`, `getLicenseStatus`, `getLicenseAudit` |
 
 ## Performance

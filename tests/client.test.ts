@@ -1046,6 +1046,17 @@ describe("Chunk operations", () => {
     expect(r.document_id).toBe(7);
   });
 
+  it("getChunk accepts the chunk UUID that ingest returns", async () => {
+    const uuid = "0190f5fe-7c1a-7c3e-9a55-3f1d2b4c5d6e";
+    server.use(
+      http.get(`${BASE}/v1/tenants/t_default/indexes/i_x/chunks/${uuid}`, () =>
+        HttpResponse.json({ chunk_id: 42, text: "hello" }),
+      ),
+    );
+    const r = await newClient().getChunk("i_x", uuid);
+    expect(r.chunk_id).toBe(42);
+  });
+
   it("deleteChunks DELETEs /chunks/0 with chunk_ids body", async () => {
     let body: unknown = null;
     server.use(
@@ -1256,12 +1267,6 @@ describe("API keys", () => {
     expect(key.plaintext).toBe("ak_live_secret_value");
     expect(key.created_at).toBe("2026-06-17T00:00:00Z");
   });
-
-  // NOTE: `user_id` used to be optional client-side ("omits user_id from the
-  // body when not supplied"). The spec marks it required on
-  // CreateAPIKeyRequest (the server always expects it), so that test no
-  // longer describes valid usage and was removed rather than adjusted to
-  // assert a now-impossible call.
 
   it("listAPIKeys parses the api_keys wrapper and item fields", async () => {
     server.use(
@@ -1509,6 +1514,28 @@ describe("Admin: API-key status and backups", () => {
     );
     await newClient().restoreBackup("t/i/1", { dest_index: "i_new", name: "Docs copy" });
     expect(body).toEqual({ dest_index: "i_new", name: "Docs copy" });
+  });
+
+  it("restoreBackup sends apply_later_deletes and returns its outcome", async () => {
+    let body: unknown = null;
+    server.use(
+      http.post(`${BASE}/v1/tenants/t_default/backups/:id/restore`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({
+          status: "restored",
+          index_id: "i_new",
+          later_deletes: "applied",
+          warning: "w",
+          deleted_ids: 3,
+        });
+      }),
+    );
+    const resp = await newClient().restoreBackup("t/i/1", {
+      dest_index: "i_new",
+      apply_later_deletes: true,
+    });
+    expect(body).toEqual({ dest_index: "i_new", apply_later_deletes: true });
+    expect([resp.later_deletes, resp.warning, resp.deleted_ids]).toEqual(["applied", "w", 3]);
   });
 });
 

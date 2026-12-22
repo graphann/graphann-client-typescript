@@ -4,7 +4,32 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.20.0 - 2026-12-22
+
+### Security
+
+- An ID of `""`, `"."` or `".."` throws `GraphANNError`, and the client sends no request. No escape protects these values, because a URL library or a proxy removes such a path segment. The request then had another target.
+- `console.log` in Node and Bun does not show the `plaintext` of a new API key, or the credentials of a `Client`. The property and the JSON form keep the value.
+
+### Added
+
+- The restore request accepts `apply_later_deletes`. The server then removes from the restored index the document IDs that the source index no longer holds. The SDK sends the field only when you set it, because servers before v4.174.21 answer 400 to it.
+- The restore response has the fields `later_deletes`, `warning` and `deleted_ids`.
+- `examples/quickstart.ts` accepts the node admin token in `GRAPHANN_ADMIN_KEY`. It creates the tenant with the token, mints a tenant key and then uses only that key. If the server refuses the key, it continues with the token.
+
+### Changed
+
+- The vendored spec is from server commit `dc7f198c` (release v4.174.24). It adds the restore fields and the chunk UUID form of get-chunk.
+- The documentation of `getChunk` states that it accepts the integer chunk ID or the UUID that ingest returns. The server accepts both. This needs server v4.174.24 or later: an older server answers 400 to a UUID. A UUID stops working after compaction, and the server then answers 404. On a sharded index a UUID can also answer 404 when another node holds the chunk. The response chunk ID stays an integer.
+
+### Fixed
+
+- `examples/quickstart.ts` runs a second time on the same server. It uses a new tenant ID and a server-generated index ID.
+- The snippets in `README.md` and `AGENTS.md` pass a strict type check.
+- The quickstart example now creates its API key. It passes `role: "admin"`, which the server requires for a new user. It then uses that key for the next calls.
+- `examples/quickstart.ts` and the `AGENTS.md` snippet do not print the API key.
+- A `null` list in a response reads as `[]`. The server sends `null` for a list that it does not set. The types declare an array, so a loop over the field threw.
+- `examples/quickstart.ts` uses an existing tenant when you set both `GRAPHANN_TENANT_ID` and `GRAPHANN_API_KEY`. It ignores `GRAPHANN_API_KEY` alone, because that key cannot open a new tenant.
 
 ## 0.19.1 - 2026-12-21
 
@@ -75,7 +100,7 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 
 ### Fixed
 
-- Servers before the GRAPH-392 fix send `"results": null` for a search, a related search and an org multi-search that find nothing. The server fix (commit 84de3121) is in server v4.151.90. Batch search is not affected: since server v4.91.35 a failed batch entry has `"results": []`, so the 0.13.0 note about batch `null` was wrong. `client.search` and `client.multiSearch` now return `results: []` for `null`. Before, `results` was `null` at run time, although the type says `results?:`.
+- Servers before v4.151.90 send `"results": null` for a search, a related search and an org multi-search that find nothing. Batch search is not affected: since server v4.91.35 a failed batch entry has `"results": []`, so the 0.13.0 note about batch `null` was wrong. `client.search` and `client.multiSearch` now return `results: []` for `null`. Before, `results` was `null` at run time, although the type says `results?:`.
 
 ### Changed
 
@@ -245,8 +270,7 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 
 ### Fixed
 
-- API-key wire contract corrected to match the server
-  (`internal/server/apikey_handlers.go`):
+- API-key wire contract corrected to match the server:
   - The create-key response one-time secret is decoded from the
     `plaintext` json field (was `secret`, which silently dropped the key).
   - The list-keys response wrapper key is `api_keys` (was `keys`).

@@ -327,7 +327,7 @@ describe("client-side option validation", () => {
   });
 });
 
-describe("results: null from servers before the GRAPH-392 fix", () => {
+describe("results: null from servers before v4.151.90", () => {
   it.each<[string, Partial<SearchRequest>]>([
     ["text", { query: "q" }],
     ["vector", { vector: [0.1, 0.2] }],

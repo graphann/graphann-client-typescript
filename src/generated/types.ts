@@ -435,7 +435,9 @@ export interface paths {
     };
     /**
      * Get a chunk
-     * @description Retrieves a specific chunk by its integer chunk ID, including text and metadata.
+     * @description Retrieves a chunk by its integer chunk ID or by the UUID that ingest returns, including text
+     *     and metadata. The response `chunk_id` is always the integer ID. A UUID names only a chunk that
+     *     is not yet compacted: after compaction the UUID returns 404.
      */
     get: operations["getChunk"];
     put?: never;
@@ -3540,11 +3542,24 @@ export interface components {
       dest_index: string;
       /** @description Display name for the restored index. Defaults to "<source name> (restored)" when omitted. */
       name?: string;
+      /**
+       * @description Also remove from the restored index the document IDs that the source index no longer holds.
+       *     The server cannot do this when the source index is gone, was created after the backup, or
+       *     when it runs with --raft. The restore still succeeds and `later_deletes` is `not_applied`.
+       * @default false
+       */
+      apply_later_deletes: boolean;
     };
     RestoreBackupResponse: {
       /** @enum {string} */
       status?: "restored";
       index_id?: string;
+      /** @enum {string} */
+      later_deletes?: "applied" | "not_applied";
+      /** @description Always set. States what the restored index can hold that was deleted or changed after the backup. */
+      warning?: string;
+      /** @description Number of document IDs removed by apply_later_deletes. */
+      deleted_ids?: number;
     };
     DeleteBackupResponse: {
       /** @enum {string} */
@@ -4859,10 +4874,10 @@ export interface operations {
          */
         indexID: components["parameters"]["indexID"];
         /**
-         * @description Integer chunk identifier.
+         * @description Integer chunk ID, or the chunk UUID that ingest returns.
          * @example 0
          */
-        chunkID: components["parameters"]["chunkID"];
+        chunkID: number | string;
       };
       cookie?: never;
     };
@@ -6523,7 +6538,10 @@ export interface operations {
           /**
            * @example {
            *       "status": "restored",
-           *       "index_id": "idx_restored"
+           *       "index_id": "idx_restored",
+           *       "later_deletes": "not_applied",
+           *       "warning": "The restored index holds the data of the backup time. Documents deleted after the backup can be in it.",
+           *       "deleted_ids": 0
            *     }
            */
           "application/json": components["schemas"]["RestoreBackupResponse"];
