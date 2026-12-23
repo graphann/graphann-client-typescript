@@ -107,7 +107,7 @@ const CALLS: Record<string, Call> = {
   getDocument: (c) => c.getDocument(P.indexID, P.docID),
   deleteDocument: (c) => c.deleteDocument(P.indexID, P.docID),
   getChunk: (c) => c.getChunk(P.indexID, P.chunkID),
-  deleteChunk: (c) => c.deleteChunks(P.indexID, [1]),
+  deleteChunk: (c) => c.deleteChunk(P.indexID, P.chunkID),
   search: (c) => c.search({ indexId: P.indexID, query: "q" }),
   batchSearch: (c) => c.batchSearch(P.indexID, [{ query: "q" }]),
   compactIndex: (c) => c.compactIndex(P.indexID),
@@ -203,10 +203,7 @@ describe("path IDs", () => {
   afterEach(() => void Object.assign(P, original));
 
   const cases = loadSpecOps().flatMap((op) =>
-    [...op.template.matchAll(/\{(\w+)\}/g)]
-      .map((m) => ({ op, param: m[1] as keyof typeof P }))
-      // deleteChunks sends the placeholder 0 and carries the IDs in the body.
-      .filter(({ param }) => !(op.operationId === "deleteChunk" && param === "chunkID")),
+    [...op.template.matchAll(/\{(\w+)\}/g)].map((m) => ({ op, param: m[1] as keyof typeof P })),
   );
 
   it.each(cases)("$op.operationId: $param stays one path segment", async ({ op, param }) => {

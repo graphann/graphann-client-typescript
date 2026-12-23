@@ -119,6 +119,9 @@ export type ClearPendingResponse = components["schemas"]["ClearPendingResponse"]
 
 export type ListDocumentEntry = components["schemas"]["ListDocumentEntry"];
 
+/** How many shards answered a page of a document listing. */
+export type ListShardStatus = components["schemas"]["ListShardStatus"];
+
 export type ListDocumentsPage = components["schemas"]["ListDocumentsResponse"];
 
 /** Options for `client.listDocuments`. */
@@ -485,6 +488,14 @@ export interface RequestOptions {
 
 /** Page envelope returned by the cursor pagination iterator. */
 export interface Page<T> {
+  /** Can be empty before the last page. */
   items: T[];
+  /** Opaque. Only `null` ends the listing. */
   nextCursor: string | null;
+  /**
+   * Set only by `listDocuments` on an index with more than one shard. When
+   * `partial` is true, the page can lack the documents of a shard. A later page
+   * returns them.
+   */
+  shards?: ListShardStatus;
 }

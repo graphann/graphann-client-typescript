@@ -1057,17 +1057,116 @@ describe("Chunk operations", () => {
     expect(r.chunk_id).toBe(42);
   });
 
-  it("deleteChunks DELETEs /chunks/0 with chunk_ids body", async () => {
-    let body: unknown = null;
+  it("getChunk reads external_id", async () => {
+    const uuid = "0190f5fe-7c1a-7c3e-9a55-3f1d2b4c5d6e";
     server.use(
-      http.delete(`${BASE}/v1/tenants/t_default/indexes/i_x/chunks/0`, async ({ request }) => {
-        body = await request.json();
-        return HttpResponse.json({ deleted: 2, index_id: "i_x" });
+      http.get(`${BASE}/v1/tenants/t_default/indexes/i_x/chunks/${uuid}`, () =>
+        HttpResponse.json({ chunk_id: 3, text: "hello", external_id: "doc-1" }),
+      ),
+    );
+    const r = await newClient().getChunk("i_x", uuid);
+    expect(r.external_id).toBe("doc-1");
+  });
+
+  it("deleteChunk DELETEs /chunks/{uuid} without a body", async () => {
+    const uuid = "0190f5fe-7c1a-7c3e-9a55-3f1d2b4c5d6e";
+    let body = "unset";
+    let headers = new Headers();
+    server.use(
+      http.delete(
+        `${BASE}/v1/tenants/t_default/indexes/i_x/chunks/${uuid}`,
+        async ({ request }) => {
+          body = await request.text();
+          headers = request.headers;
+          return HttpResponse.json({ deleted: 1, index_id: "i_x" });
+        },
+      ),
+    );
+    const r = await newClient().deleteChunk("i_x", uuid);
+    // A body makes the server read the request as a delete by integer ID.
+    expect(body).toBe("");
+    // The server reads ContentLength: chunked encoding gives -1, not 0.
+    expect(headers.get("transfer-encoding")).toBeNull();
+    expect(headers.get("content-length") ?? "0").toBe("0");
+    expect(r.deleted).toBe(1);
+  });
+
+  it("deleteChunk maps chunk_uuid_unknown to NotFoundError", async () => {
+    server.use(
+      http.delete(`${BASE}/v1/tenants/t_default/indexes/i_x/chunks/u1`, () =>
+        HttpResponse.json(
+          { error: { code: "chunk_uuid_unknown", message: "no chunk has this UUID" } },
+          { status: 404 },
+        ),
+      ),
+    );
+    const err = await newClient()
+      .deleteChunk("i_x", "u1")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect((err as NotFoundError).code).toBe("chunk_uuid_unknown");
+  });
+
+  it("deleteChunk retries a 503 with Retry-After", async () => {
+    let calls = 0;
+    server.use(
+      http.delete(`${BASE}/v1/tenants/t_default/indexes/i_x/chunks/u1`, () => {
+        calls += 1;
+        if (calls === 1) {
+          return HttpResponse.json(
+            { error: { code: "service_unavailable", message: "busy" } },
+            { status: 503, headers: { "Retry-After": "0" } },
+          );
+        }
+        return HttpResponse.json({ deleted: 1, index_id: "i_x" });
       }),
     );
-    const r = await newClient().deleteChunks("i_x", [9, 10]);
-    expect(body).toEqual({ chunk_ids: [9, 10] });
-    expect(r.deleted).toBe(2);
+    const r = await newClient({ maxRetries: 1 }).deleteChunk("i_x", "u1");
+    expect(r.deleted).toBe(1);
+    expect(calls).toBe(2);
+  });
+
+  it("deleteChunk refuses an ID that changes the path", async () => {
+    for (const id of ["", ".", ".."]) {
+      await expect(newClient().deleteChunk("i_x", id)).rejects.toThrow();
+    }
+  });
+
+  it("deprecated deleteChunks throws ConflictError and sends no request", async () => {
+    // onUnhandledRequest is "error": any request fails the test.
+    const err = await newClient()
+      .deleteChunks("i_x", [9, 10])
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as ConflictError).message).toContain("deleteChunk with a UUID");
+    expect((err as ConflictError).message).toContain("bulkDeleteByExternalIds");
+  });
+});
+
+describe("Import", () => {
+  it.each([
+    [
+      ["a", "doc_7f3c"],
+      ["a", "doc_7f3c"],
+    ],
+    [null, []],
+  ])("importDocuments reads external_ids %j", async (sent, want) => {
+    server.use(
+      http.post(`${BASE}/v1/tenants/t_default/indexes/i_x/import`, () =>
+        HttpResponse.json(
+          {
+            index_id: "i_x",
+            imported: 2,
+            document_ids: [0, 1],
+            external_ids: sent,
+            status: "processing",
+          },
+          { status: 201 },
+        ),
+      ),
+    );
+    const r = await newClient().importDocuments("i_x", [{ text: "a", id: "a" }, { text: "b" }]);
+    expect(r.external_ids).toEqual(want);
   });
 });
 

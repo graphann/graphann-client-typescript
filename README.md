@@ -16,7 +16,7 @@ vector database.
 Install the built package from the GitHub release:
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.20.0/graphann-client-0.20.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.21.0/graphann-client-0.21.0.tgz
 ```
 
 ## Quickstart
@@ -133,6 +133,37 @@ type RequestOptions = {
 };
 ```
 
+## Listing documents
+
+A `for await` loop is enough when an error can end the listing. The loop below also continues after an error.
+
+```ts
+import { RateLimitError, ServerError } from "@graphann/client";
+
+const pages = client.listDocuments({ indexId: "i_...", prefix: "notes/" })[Symbol.asyncIterator]();
+for (;;) {
+  try {
+    const { done, value: page } = await pages.next();
+    if (done) break;
+    if (page.shards?.partial) console.warn("missing for now:", page.shards.degraded_shards);
+    for (const doc of page.items) console.log(doc.id);
+  } catch (err) {
+    const retryAfter =
+      err instanceof RateLimitError || err instanceof ServerError ? err.retryAfter : null;
+    if (retryAfter === null || (err as RateLimitError).code === "quota_exceeded") throw err;
+    await new Promise((resolve) => setTimeout(resolve, retryAfter));
+    // the next pages.next() repeats the same cursor
+  }
+}
+```
+
+- **End.** Only an absent `nextCursor` (`null`) ends a listing. A page can be short or empty before that. The cursor is opaque: do not build one from an external ID.
+- **Partial pages.** `page.shards` is the shard status of the page. It is absent for an index with one shard. `partial` is true when a shard did not answer. The documents of the missing shard come on a later page, possibly after higher IDs. A listing that reaches its end is complete.
+- **Repeats.** After a partial page the server can send an ID again. The iterator drops it. It holds no IDs before the first partial page. After it, the memory grows with the number of IDs that the listing returns.
+- **429 and 503.** The client waits for `Retry-After` and repeats the same cursor, up to its retry limit. After that `next()` rejects with `RateLimitError` or `ServerError`. `details` of a 503 can hold the shard status. Call `next()` again on the same iterator to repeat the same cursor. A new `for await` loop starts from the beginning.
+- **Server upgrade.** Start a listing again if it ran during a server upgrade. An older node can end it early without an error. If the client uses `cache: true`, pass `bypassCache: true` to that second listing.
+- **Server version.** The merged listing needs server v4.174.43 or later. An older server lists only the shard of the node that answers, and it sends no shard status.
+
 ## Error handling
 
 All thrown values extend `GraphANNError`. Branch with `instanceof`:
@@ -180,7 +211,7 @@ Status mapping:
 | Health    | `health`, `ready` |
 | Tenants   | `listTenants`, `createTenant`, `getTenant`, `deleteTenant`, `getTenantQuota`, `updateTenantQuota` |
 | Indexes   | `listIndexes`, `createIndex`, `getIndex`, `deleteIndex`, `updateIndex`, `getIndexStatus`, `compactIndex`, `clearIndex`, `flushIndex`, `rebuildGraph`, `getLiveStats`, `compactAllIndexes` |
-| Documents | `addDocuments`, `importDocuments`, `listDocuments` (async iterator), `getDocument`, `deleteDocument`, `bulkDeleteDocuments`, `bulkDeleteByExternalIds`, `cleanupOrphans`, `getChunk`, `deleteChunks`, `getPendingStatus`, `processPending`, `clearPending`, `runIndexGC`, `runAdminGC` |
+| Documents | `addDocuments`, `importDocuments`, `listDocuments` (async iterator), `getDocument`, `deleteDocument`, `bulkDeleteDocuments`, `bulkDeleteByExternalIds`, `cleanupOrphans`, `getChunk`, `deleteChunk`, `deleteChunks` (deprecated), `getPendingStatus`, `processPending`, `clearPending`, `runIndexGC`, `runAdminGC` |
 | Search    | `search` (text via `query`, vector via `vector`, related via `related_to`/`hops`/`fanout`/`novel_only`/`diversity`), `batchSearch`, `multiSearch` |
 | Jobs      | `switchEmbeddingModel`, `getJob`, `listJobs`, `listClusterJobs` |
 | Cluster   | `getClusterNodes`, `getClusterShards`, `getClusterHealth` |
@@ -203,7 +234,7 @@ Status mapping:
 - **Opt-in gzip**: disabled by default. Set a positive `gzipThreshold` only
   when your server or proxy supports gzip request decoding. Eligible bodies
   are compressed with the platform's `CompressionStream`.
-- **Retry-After honoring**: HTTP 429 responses with a `Retry-After`
+- **Retry-After honoring**: HTTP 429 and 503 responses with a `Retry-After`
   header (delta-seconds or HTTP-date) defer the next attempt by the
   exact amount the server requested. A 429 with the code `quota_exceeded`
   is not retried.

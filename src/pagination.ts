@@ -9,8 +9,10 @@
  * ```
  *
  * The fetcher returns `{ items, nextCursor }` per page. Iteration stops when
- * `nextCursor` is `null`. The iterator is single-pass — re-iterating a paginator
- * starts a new sequence.
+ * `nextCursor` is `null`, and a page can be empty before that. The iterator is
+ * single-pass — re-iterating a paginator starts a new sequence. To continue
+ * after an error, call `next()` again on the same iterator: it repeats the
+ * request with the same cursor.
  */
 
 import type { Page } from "./types.js";
@@ -21,6 +23,8 @@ export class Paginator<T> implements AsyncIterable<Page<T>> {
   constructor(
     private readonly fetcher: PageFetcher<T>,
     private readonly signal?: AbortSignal,
+    /** Names an item, to drop the items that come again after a partial page. */
+    private readonly idOf?: (item: T) => string | undefined,
   ) {}
 
   [Symbol.asyncIterator](): AsyncIterator<Page<T>> {
@@ -28,6 +32,10 @@ export class Paginator<T> implements AsyncIterable<Page<T>> {
     let done = false;
     const fetcher = this.fetcher;
     const signal = this.signal;
+    const idOf = this.idOf;
+    // Only an ID of a partial page or a later page can come again, so no ID is
+    // held before the first partial page.
+    let seen: Set<string> | undefined;
 
     return {
       next: async (): Promise<IteratorResult<Page<T>>> => {
@@ -38,7 +46,18 @@ export class Paginator<T> implements AsyncIterable<Page<T>> {
         } else {
           cursor = page.nextCursor;
         }
-        return { done: false, value: page };
+        if (idOf === undefined || (seen === undefined && page.shards?.partial !== true)) {
+          return { done: false, value: page };
+        }
+        const known = (seen ??= new Set());
+        const items = page.items.filter((item) => {
+          const id = idOf(item);
+          if (id === undefined) return true;
+          if (known.has(id)) return false;
+          known.add(id);
+          return true;
+        });
+        return { done: false, value: { ...page, items } };
       },
     };
   }

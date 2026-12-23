@@ -4,6 +4,31 @@ All notable changes to `@graphann/client` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.21.0 - 2026-12-23
+
+### Added
+
+- `deleteChunk(indexId, chunkUuid)` deletes one chunk by the UUID from the `chunk_ids` of `addDocuments`. It sends no body. It needs server v4.177.19 or later; an older server answers 400 and deletes nothing. `NotFoundError` with the code `chunk_uuid_unknown` means that compaction dropped the UUID. The text can still exist, so delete the document by external ID. After a retry, it can also mean that an earlier attempt deleted the chunk. Version 0.1.1 had a method `deleteChunk(indexId, chunkId)` with an integer ID, removed in 0.2.0. A call with an integer now sends `DELETE .../chunks/<integer>` without a body. The server answers 400 and deletes nothing.
+- `ImportDocumentsResponse.external_ids` names each imported document, in the order of the request. Keep it to list, replace or delete the documents. `document_ids` are numbers of the import queue. Servers before v4.177.19 do not send `external_ids`, and `null` reads as an empty array.
+- `ChunkResponse.external_id` is set for an index with more than one shard.
+- `Page.shards` holds the new type `ListShardStatus` for a page of `listDocuments`. `partial` is true when a shard did not answer. `ListDocumentsPage` has the fields `partial`, `shards_total`, `shards_ok` and `degraded_shards`.
+- The documentation shows how to continue a listing after an error: `next()` on the same iterator repeats the request with the same cursor.
+
+### Changed
+
+- **Breaking:** `deleteChunks` no longer sends a request. It always throws `ConflictError`.
+- The documentation of `getChunk`, `getDocument`, `deleteDocument` and `bulkDeleteDocuments` states that the integer ID is for display. From server v4.177.19 these calls throw `ConflictError` when the ID names more than one item, and always on an index with more than one shard.
+- `getChunk` with a UUID on an index with more than one shard asks every replica from server v4.177.19. It throws `ServerError` (503 with `Retry-After`, retried) when a replica did not answer.
+- `createTenant` documents the 409 for an existing `id`. Only a call with the node admin token gets the existing tenant.
+- The document listing drops an ID that the server sends again after a partial page. From the first partial page on, it keeps the returned IDs in memory. A listing without a partial page keeps none.
+- The document listing by prefix now covers every shard of an index. The merged listing needs server v4.174.43 or later. An older server lists only the shard of the node that answers, and it sends no shard status.
+- The vendored spec is from server commit `032c3198` (release v4.177.19).
+
+### Deprecated
+
+- `deleteChunks`. From server v4.177.19 every delete by integer chunk ID answers 409, and on an older server the ID can name a chunk of another document. `deleteChunks` now sends no request and throws `ConflictError`. The message names `deleteChunk` and `bulkDeleteByExternalIds`.
+
+
 ## 0.20.0 - 2026-12-22
 
 ### Security

@@ -118,13 +118,14 @@ export interface paths {
     put?: never;
     /**
      * Create a tenant
-     * @description Creates a new tenant. When `id` is provided the operation is
-     *     idempotent -- if a tenant with that ID already exists it is returned
-     *     as-is. When `id` is omitted a random UUID is generated.
+     * @description Creates a new tenant. When `id` is omitted a random UUID is generated.
      *
-     *     Needs the node admin token once `--strict-auth` is on or any tenant holds a key. A
-     *     caller without the node admin token that names an existing `id` gets 409; with the token
-     *     the existing tenant is returned. A license that caps tenants refuses creation with 403.
+     *     An `id` that exists gets 409 `conflict` in every auth mode, unless the request carries the
+     *     node admin token. With the token the call is idempotent: it returns the existing tenant
+     *     as-is. A client without the token can treat the 409 as "the tenant exists".
+     *
+     *     Needs the node admin token with `--strict-auth`, or when an admin token is configured
+     *     and any tenant holds a key. A license that caps tenants refuses creation with 403.
      */
     post: operations["createTenant"];
     delete?: never;
@@ -296,6 +297,35 @@ export interface paths {
      *     paginated via `cursor`/`limit`. Useful for admin memory-browse
      *     UIs where the client owns the key namespace and wants to
      *     enumerate it. Requires an embedding server to be configured.
+     *
+     *     Documents are sorted by external ID, in byte order. For an index with more
+     *     than one shard, the answering node merges one page from every shard, and the
+     *     response also carries `partial`, `shards_total` and `shards_ok`. An index with
+     *     one shard never carries these fields.
+     *
+     *     When a shard does not answer, `partial` is `true` and `degraded_shards` names it.
+     *     A node whose release predates this merge counts as a shard that does not answer.
+     *     The page then leaves out the documents of that shard. `next_cursor` is always set
+     *     on a partial page, and it keeps the position of that shard. The left-out documents
+     *     come back on a later page once the shard answers, so they can come after documents
+     *     with a higher ID. When no shard can move the listing forward, the answer is `503`.
+     *     The answer is also `503` instead of a partial page while a node that holds a shard
+     *     runs an older release. After a partial page, a later page can repeat an ID that two
+     *     shards hold, so a client that needs unique IDs must remove duplicates.
+     *
+     *     A page can hold fewer than `limit` documents and still have a `next_cursor`. Only an
+     *     absent `next_cursor` ends the listing.
+     *
+     *     **Upgrade from a release without this merge:** a node of that release answers from its
+     *     own shard only and gives no sign of it. An upgraded node cannot detect such a node
+     *     unless it asks that node for a shard. Until every node is upgraded, a listing that
+     *     reaches an older node can end early with `200` and no `next_cursor`. Treat a listing
+     *     that ran during the upgrade as incomplete, and start it again after the upgrade.
+     *
+     *     A page of an index with more than one shard takes one token of the per-tenant query
+     *     rate of the node (`--query-rate`), like a search. A node runs at most 8 of these pages
+     *     at the same time, and at most 4 for one tenant. It answers `429` with `Retry-After` at
+     *     once when no place is free, or when the shards stay busy with other listings.
      */
     get: operations["listDocumentsByPrefix"];
     put?: never;
@@ -335,6 +365,11 @@ export interface paths {
      *
      *     `documents_deleted` counts the documents that lost at least one chunk, so an
      *     unknown ID counts zero; `deleted_per_doc` carries the chunks removed per document.
+     *
+     *     An integer document ID is not a stable name. Documents that were added with their own vectors
+     *     all have the ID 0, and an ID can occur again after a leader change. When several documents
+     *     have one of the IDs, the request returns 409 and deletes nothing. An index with more than one
+     *     shard always returns 409. Use `DELETE .../documents/by-external-id`, which has no such limit.
      */
     delete: operations["bulkDeleteDocuments"];
     options?: never;
@@ -409,6 +444,9 @@ export interface paths {
      * Get a document
      * @description Retrieves a document by ID, returning all of its non-deleted chunks
      *     ordered by chunk_index. 404 when the document has no live chunks.
+     *
+     *     409 when several documents have this integer ID, and always on an index with more than one
+     *     shard. Use `GET .../documents` with the external ID as `prefix`.
      */
     get: operations["getDocument"];
     put?: never;
@@ -419,6 +457,11 @@ export interface paths {
      *
      *     A document ID with no chunks returns 200 with `deleted_chunks: 0`; 404 means the tenant or
      *     index does not exist.
+     *
+     *     An integer document ID is not a stable name. Documents that were added with their own vectors
+     *     all have the ID 0, and an ID can occur again after a leader change. When several documents
+     *     have this ID, the request returns 409 and deletes nothing. An index with more than one
+     *     shard always returns 409. Use `DELETE .../documents/by-external-id`, which has no such limit.
      */
     delete: operations["deleteDocument"];
     options?: never;
@@ -435,21 +478,36 @@ export interface paths {
     };
     /**
      * Get a chunk
-     * @description Retrieves a chunk by its integer chunk ID or by the UUID that ingest returns, including text
-     *     and metadata. The response `chunk_id` is always the integer ID. A UUID names only a chunk that
-     *     is not yet compacted: after compaction the UUID returns 404.
+     * @description Retrieves a chunk by the UUID that ingest returns, or by its integer chunk ID, including text
+     *     and metadata. A UUID names only a chunk that is not yet compacted. After compaction the UUID
+     *     returns 404 with the code `chunk_uuid_unknown`, although the text still exists.
+     *
+     *     The integer `chunk_id` is for display. The server gives the numbers to other chunks after a
+     *     compaction, a delete or a restart. An integer that a new and a compacted chunk share returns
+     *     409.
+     *
+     *     On an index with more than one shard, the server looks for the UUID in every replica of every
+     *     shard and adds `external_id` to the response. 404 means that every replica answered without
+     *     the chunk. 503 means that a replica did not answer, so the chunk can still exist. An integer
+     *     ID does not name one chunk of such an index and returns 409.
      */
     get: operations["getChunk"];
     put?: never;
     post?: never;
     /**
      * Delete a chunk
-     * @description Permanently deletes chunks. Requires a JSON body with `chunk_ids`
-     *     even though a single chunk ID is in the path (for batch compatibility).
+     * @description Permanently deletes the one chunk that has the UUID in the path, as ingest returned it. Send
+     *     no body. 404 with the code `chunk_uuid_unknown` means that no chunk has this UUID, not that
+     *     the text is deleted: after compaction a chunk has no UUID. Delete the document by external ID
+     *     then.
      *
-     *     The chunks to delete come from the body's `chunk_ids`; the `{chunkID}` path segment is not
-     *     read. `deleted` counts the chunks that were tombstoned; an ID that names no live chunk
-     *     in the delta (an unknown ID, or a chunk already compacted into the base) is skipped.
+     *     A delete by integer chunk ID, in the path or as `chunk_ids` in a body, is not possible. A body
+     *     with `chunk_ids` returns 409 and deletes nothing. The server gives the integers to other
+     *     chunks after a compaction, a delete or a restart, so the delete could remove another document.
+     *
+     *     An index with more than one shard returns 409. An index with replicas deletes only whole
+     *     documents: a chunk that is a part of a document returns 409. Use
+     *     `DELETE .../documents/by-external-id`.
      */
     delete: operations["deleteChunk"];
     options?: never;
@@ -1153,7 +1211,7 @@ export interface paths {
      * List backups across all tenants
      * @description Cross-tenant backup list for the admin UI, with tenant and index
      *     display names attached. Admin only. The route exists only when the
-     *     server runs with --backup-dir.
+     *     server runs with --backup-dir or --backup-s3-bucket.
      *
      *     Scoping (ruling R23): when the request carries an authenticated
      *     tenant (the same signal the per-tenant backup routes use to reject
@@ -1188,7 +1246,7 @@ export interface paths {
     /**
      * Scheduled backup status
      * @description Returns the state of the scheduled backup loop on this node. Admin only.
-     *     The route exists only when the server runs with --backup-dir.
+     *     The route exists only when the server runs with --backup-dir or --backup-s3-bucket.
      *     enabled is false when no --backup-cron schedule is configured.
      */
     get: operations["getBackupStatus"];
@@ -1285,9 +1343,10 @@ export interface paths {
     put?: never;
     /**
      * Create an index backup
-     * @description Snapshots the index into the configured filesystem backup
-     *     storage and returns the new backup id plus its manifest. Only
-     *     registered when the server was started with `--backup-dir`; a
+     * @description Snapshots the index into the configured backup storage, a local
+     *     directory or an S3-compatible store, and returns the new backup
+     *     id plus its manifest. Only registered when the server was started
+     *     with `--backup-dir` or `--backup-s3-bucket`; a
      *     registered-but-disabled deployment answers every backup route
      *     with 501 so clients can distinguish "backups are off" from
      *     "route missing" (404).
@@ -1509,6 +1568,7 @@ export interface components {
         | "unauthorized"
         | "forbidden"
         | "not_found"
+        | "chunk_uuid_unknown"
         | "conflict"
         | "quota_exceeded"
         | "rate_limited"
@@ -1537,7 +1597,7 @@ export interface components {
       reason?: string;
     };
     CreateTenantRequest: {
-      /** @description Optional custom tenant ID for deterministic creation (idempotent). */
+      /** @description Optional custom tenant ID. An ID that exists gets 409, or the existing tenant when the request carries the node admin token. */
       id?: string;
       /** @description Human-readable tenant name. */
       name: string;
@@ -2013,7 +2073,12 @@ export interface components {
      *     either `text` or `content` -- `content` is an alias for `text`.
      */
     Document: {
-      /** @description Optional custom document ID. */
+      /**
+       * @description Your external ID for the document. Set it when you want to replace, read or delete the
+       *     document later: it is the only name that all replicas share and that compaction keeps. A
+       *     document that you add with a vector and no `id` has no name after compaction, and it can
+       *     then not be deleted alone.
+       */
       id?: string;
       /** @description Document text content. */
       text?: string;
@@ -2152,6 +2217,10 @@ export interface components {
      *     enclosing GetDocumentResponse states once.
      */
     GetDocumentChunk: {
+      /**
+       * @description For display. The server can give the number to another chunk after a compaction, a delete or a
+       *     restart, so do not store it and do not use it to delete.
+       */
       chunk_id?: number;
       uuid?: string;
       text?: string;
@@ -2204,6 +2273,10 @@ export interface components {
       };
     };
     ChunkResponse: {
+      /**
+       * @description For display. The server can give the number to another chunk after a compaction, a delete or a
+       *     restart, so do not store it and do not use it to delete.
+       */
       chunk_id?: number;
       text?: string;
       document_id?: number;
@@ -2212,6 +2285,8 @@ export interface components {
       start?: number;
       /** @description End byte offset in the original document. */
       end?: number;
+      /** @description Set only for an index with more than one shard. */
+      external_id?: string;
     };
     DeleteChunksRequest: {
       chunk_ids: number[];
@@ -2796,7 +2871,17 @@ export interface components {
     };
     ImportDocumentsResponse: {
       imported?: number;
+      /**
+       * @description Numbers of the import queue, in the order of the request. They are not document IDs of the
+       *     index, so do not send them to another route. Use `external_ids`.
+       */
       document_ids?: number[];
+      /**
+       * @description The external ID of each document, in the order of the request. It is the `id` of the
+       *     document, or an ID that the server makes. It names the document in
+       *     `DELETE .../documents/by-external-id` and in `GET .../documents`.
+       */
+      external_ids?: string[];
       index_id?: string;
       pending_total?: number;
       /** @enum {string} */
@@ -3140,7 +3225,7 @@ export interface components {
      *     `last_run_ok`) is absent until the scheduler has populated it.
      */
     BackupScheduleStatus: {
-      /** @description True once a scheduler is running (--backup-dir and --backup-cron both set). */
+      /** @description True once a scheduler is running (--backup-cron and either --backup-dir or --backup-s3-bucket set). */
       enabled: boolean;
       /**
        * @description The cron spec the scheduler was started with.
@@ -3344,8 +3429,29 @@ export interface components {
     };
     ListDocumentsResponse: {
       documents?: components["schemas"]["ListDocumentEntry"][];
-      /** @description Cursor to pass back as `?cursor=` for the next page. Absent on the last page. */
+      /**
+       * @description Cursor to pass back as `?cursor=` for the next page. Absent on the last page. A
+       *     partial page always carries it.
+       */
       next_cursor?: string;
+      /**
+       * @description Whether one or more shards did not answer, so the page can lack their documents.
+       *     Set only for an index with more than one shard, like the three fields below.
+       */
+      partial?: boolean;
+      /** @description Shards of the index. */
+      shards_total?: number;
+      /** @description Shards that answered this page. */
+      shards_ok?: number;
+      /** @description Identifiers of the shards that did not answer, when present. */
+      degraded_shards?: string[];
+    };
+    /** @description How many shards answered a listing. `error.details` of a `503` listing answer. */
+    ListShardStatus: {
+      partial: boolean;
+      shards_total: number;
+      shards_ok: number;
+      degraded_shards?: string[];
     };
     BatchSearchRequest: {
       /** @description Up to 128 independent queries, each valid on its own against `/search`. */
@@ -3644,7 +3750,8 @@ export interface components {
     /**
      * @description Too many requests: a tenant over its share of the search
      *     concurrency gate under `--strict-auth`, a tenant over the search
-     *     rate of a cluster node (`--query-rate`, `--query-burst`), or
+     *     rate of a cluster node (`--query-rate`, `--query-burst`), too many
+     *     document listings at the same time on a cluster node, or
      *     repeated wrong keys from one client address. Error code
      *     `rate_limited`. Wait for `Retry-After` seconds, then retry.
      */
@@ -4075,7 +4182,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Tenant created (or already existed when id was supplied). */
+      /** @description Tenant created, or the existing tenant when the request names its id with the node admin token. */
       201: {
         headers: {
           [name: string]: unknown;
@@ -4479,7 +4586,10 @@ export interface operations {
       query?: {
         /** @description External-ID prefix to match. Omitted/empty matches every document. */
         prefix?: string;
-        /** @description Opaque pagination cursor from a previous response's `next_cursor`. */
+        /**
+         * @description Opaque pagination cursor from a previous response's `next_cursor`. Pass it back
+         *     unchanged and with the same `prefix`.
+         */
         cursor?: string;
         /**
          * @description Page size. Defaults to 100 and is capped at 1000. A value that
@@ -4531,7 +4641,24 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      429: components["responses"]["RateLimited"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description The listing is not complete, and this node cannot continue it now. One or more shards
+       *     did not answer and no other shard has further documents, a node of the cluster runs an
+       *     older release, or this node does not know the shards of the index yet. Retry the
+       *     request with the same cursor. Error code `service_unavailable`. When the node asked
+       *     the shards, `error.details` is a `ListShardStatus`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   addDocuments: {
@@ -4667,8 +4794,33 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      /**
+       * @description Several documents have one of the IDs, the index has more than one shard, or the document
+       *     cannot be deleted alone. Nothing was deleted. Delete the document by external ID. Error code `conflict`.
+       */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
       413: components["responses"]["PayloadTooLarge"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description A compaction or other writes hold the index, or the leader changes. Nothing was deleted. Retry the request. Error code
+       *     `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   bulkDeleteByExternalIDs: {
@@ -4807,6 +4959,18 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      /**
+       * @description Several documents have this integer ID, or the index has more than one shard.
+       *     Error code `conflict`.
+       */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
       500: components["responses"]["InternalError"];
     };
   };
@@ -4855,7 +5019,33 @@ export interface operations {
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      /**
+       * @description Several documents have this ID, the index has more than one shard, or the document
+       *     cannot be deleted alone. Nothing was deleted. Delete the document by external ID.
+       *     Error code `conflict`.
+       */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
       500: components["responses"]["InternalError"];
+      /**
+       * @description A compaction or other writes hold the index, or the leader changes. Nothing was deleted. Retry the request. Error code
+       *     `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   getChunk: {
@@ -4905,7 +5095,54 @@ export interface operations {
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
+      /**
+       * @description The tenant or index does not exist (`not_found`), or no chunk has the ID. For a UUID the
+       *     code is `chunk_uuid_unknown`. That does not mean that the text is gone: compaction drops
+       *     chunk UUIDs and keeps the text. Read or delete the document by external ID.
+       */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "chunk_uuid_unknown",
+           *         "message": "no chunk has this UUID. Compaction drops chunk UUIDs, so the text can still exist: read or delete the document by external ID"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      /**
+       * @description The integer ID does not name one chunk: two chunks have it, or the index has more than one
+       *     shard.
+       *     Error code `conflict`.
+       */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      429: components["responses"]["QuotaExceeded"];
+      /**
+       * @description The chunk was not found, but a replica did not answer. `error.details` is a `ListShardStatus`.
+       *     Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   deleteChunk: {
@@ -4924,14 +5161,15 @@ export interface operations {
          */
         indexID: components["parameters"]["indexID"];
         /**
-         * @description Integer chunk identifier.
-         * @example 0
+         * @description The chunk UUID that ingest returns.
+         * @example 5386801b-47bb-48c0-a309-7091df9a5d68
          */
-        chunkID: components["parameters"]["chunkID"];
+        chunkID: string;
       };
       cookie?: never;
     };
-    requestBody: {
+    /** @description Refused with 409. Earlier releases deleted by integer chunk ID. */
+    requestBody?: {
       content: {
         /**
          * @example {
@@ -4953,7 +5191,7 @@ export interface operations {
         content: {
           /**
            * @example {
-           *       "deleted": 2,
+           *       "deleted": 1,
            *       "index_id": "idx_abc123"
            *     }
            */
@@ -4963,9 +5201,58 @@ export interface operations {
       400: components["responses"]["ValidationError"];
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
-      404: components["responses"]["NotFound"];
+      /**
+       * @description The tenant or index does not exist (`not_found`), or no chunk has the ID. For a UUID the
+       *     code is `chunk_uuid_unknown`. That does not mean that the text is gone: compaction drops
+       *     chunk UUIDs and keeps the text. Read or delete the document by external ID.
+       */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "chunk_uuid_unknown",
+           *         "message": "no chunk has this UUID. Compaction drops chunk UUIDs, so the text can still exist: read or delete the document by external ID"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      /**
+       * @description Nothing was deleted. The request names chunks by integer ID, the index has more than one
+       *     shard, or the replicas cannot repeat the delete: the chunk is only a part of a document or
+       *     has no external ID, or another replica gave out the UUID. Delete the document by external
+       *     ID.
+       *     Error code `conflict`.
+       */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
       413: components["responses"]["PayloadTooLarge"];
       500: components["responses"]["InternalError"];
+      /**
+       * @description A compaction or other writes hold the index, or the leader changes. The same code answers when the chunk was
+       *     not found and a replica did not answer. Nothing was deleted.
+       *     Retry the request. Error code `service_unavailable`.
+       */
+      503: {
+        headers: {
+          "Retry-After": components["headers"]["RetryAfter"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
     };
   };
   search: {
@@ -5439,6 +5726,10 @@ export interface operations {
            *       "document_ids": [
            *         0,
            *         1
+           *       ],
+           *       "external_ids": [
+           *         "doc-001",
+           *         "doc-002"
            *       ],
            *       "index_id": "idx_abc123",
            *       "pending_total": 2,

@@ -107,6 +107,7 @@ export type {
   ListDocumentsOptions,
   ListDocumentsPage,
   ListIndexesResponse,
+  ListShardStatus,
   ListClusterJobsOptions,
   ListJobsOptions,
   ListJobsResponse,

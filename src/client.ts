@@ -7,7 +7,7 @@
  */
 
 import { LRUCache } from "./cache.js";
-import { GraphANNError, ValidationError } from "./errors.js";
+import { ConflictError, GraphANNError, ValidationError } from "./errors.js";
 import { request, type HTTPRequest } from "./http.js";
 import { nullListsAsEmpty } from "./lists.js";
 import { type ClientOptions, resolveOptions, type ResolvedClientOptions } from "./options.js";
@@ -159,7 +159,12 @@ export class Client {
     );
   }
 
-  /** POST /v1/tenants */
+  /**
+   * POST /v1/tenants
+   *
+   * An `id` that exists throws `ConflictError`. With the node admin token the
+   * server returns the existing tenant instead.
+   */
   async createTenant(
     req: CreateTenantRequest,
     opts: RequestOptions = {},
@@ -388,9 +393,19 @@ export class Client {
    *
    * `chunkId` is the integer chunk ID, or a UUID from the `chunk_ids` that
    * ingest returns. A UUID stops working when the server compacts the chunk:
-   * the call then throws `NotFoundError`. On a sharded index it can also throw
-   * `NotFoundError` when another node holds the chunk. Servers before v4.174.24
-   * answer 400 to a UUID. The `chunk_id` of the response is always the integer ID.
+   * the call then throws `NotFoundError`. On a sharded index, servers before
+   * v4.177.19 also throw `NotFoundError` when another node holds the chunk.
+   * Servers before v4.174.24 answer 400 to a UUID. The `chunk_id` of the
+   * response is always the integer ID.
+   *
+   * The integer ID is for display: the server gives the number to another chunk
+   * after a compaction, a delete or a restart. When two chunks have the number,
+   * or the index has more than one shard, the server answers 409
+   * (`ConflictError`). A UUID that the server does not know throws
+   * `NotFoundError` with the code `chunk_uuid_unknown`; the text can still
+   * exist, so read the document by external ID. On an index with more than one
+   * shard, a UUID read asks every replica, sets `external_id`, and throws
+   * `ServerError` (503, retried) when a replica did not answer.
    */
   async getChunk(
     indexId: IndexID,
@@ -408,35 +423,48 @@ export class Client {
   }
 
   /**
-   * DELETE /v1/tenants/{tid}/indexes/{iid}/chunks/{chunkID}
+   * DELETE /v1/tenants/{tid}/indexes/{iid}/chunks/{chunkUUID}
    *
-   * Server-side this route accepts a `{chunk_ids: [...]}` body and ignores
-   * the path-segment chunk ID — it is a per-call placeholder, so the SDK
-   * sends `/0` as a sentinel (matches the Go SDK's `DeleteChunks`).
-   * Callers pass the full list of chunk IDs to delete.
+   * Deletes the one chunk that has a UUID from the `chunk_ids` of
+   * `addDocuments`. The request has no body. `NotFoundError` with the code
+   * `chunk_uuid_unknown` does not mean that the text is deleted: after
+   * compaction a chunk has no UUID, so use `bulkDeleteByExternalIds`. After a
+   * retry, it can also mean that an earlier attempt deleted the chunk. The server
+   * throws `ConflictError` on an index with more than one shard, and on an index
+   * with replicas when the chunk is only a part of a document. It answers 503
+   * with `Retry-After` while other writes hold the index; the client retries.
+   * This needs server v4.177.19 or later. An older server answers
+   * 400 and deletes nothing.
    */
-  async deleteChunks(
+  async deleteChunk(
     indexId: IndexID,
-    chunkIds: number[],
+    chunkUuid: string,
     opts: RequestOptions = {},
   ): Promise<DeleteChunksResponse> {
     const tenantId = this.requireTenant(opts);
-    if (!Array.isArray(chunkIds) || chunkIds.length === 0) {
-      throw new GraphANNError("deleteChunks: chunkIds must be a non-empty number[]");
-    }
-    for (const id of chunkIds) {
-      if (typeof id !== "number" || !Number.isFinite(id)) {
-        throw new GraphANNError(`deleteChunks: chunkIds must be finite numbers, got ${String(id)}`);
-      }
-    }
     return this.send<DeleteChunksResponse>(
       {
         method: "DELETE",
-        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/chunks/0`,
-        body: { chunk_ids: chunkIds },
+        path: `/v1/tenants/${encodeURIComponent(tenantId)}/indexes/${encodeURIComponent(indexId)}/chunks/${encodeURIComponent(chunkUuid)}`,
       },
       opts,
     );
+  }
+
+  /**
+   * Throws `ConflictError` and sends no request. Servers from v4.177.19 refuse
+   * every delete by integer chunk ID with 409, and on an older server the ID
+   * can name a chunk of another document.
+   *
+   * @deprecated Use `deleteChunk` with a chunk UUID, or `bulkDeleteByExternalIds`.
+   */
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async deleteChunks(
+    _indexId: IndexID,
+    _chunkIds: number[],
+    _opts: RequestOptions = {},
+  ): Promise<DeleteChunksResponse> {
+    throw new ConflictError(DELETE_CHUNKS_REFUSED, { code: "conflict" });
   }
 
   // -------------------------------------------------------------------------
@@ -527,7 +555,13 @@ export class Client {
     );
   }
 
-  /** POST /v1/tenants/{tid}/indexes/{iid}/import */
+  /**
+   * POST /v1/tenants/{tid}/indexes/{iid}/import
+   *
+   * Keep the `external_ids` of the response to find the documents later. The
+   * `document_ids` are numbers of the import queue, not document IDs of the
+   * index. Servers before v4.177.19 do not send `external_ids`.
+   */
   async importDocuments(
     indexId: IndexID,
     documents: Document[],
@@ -544,12 +578,18 @@ export class Client {
         opts,
       ),
       "document_ids",
+      "external_ids",
     );
   }
 
   /**
    * Async iterator over /v1/tenants/{tid}/indexes/{iid}/documents.
-   * Yields one `{ items, nextCursor }` per server page.
+   * Yields one `{ items, nextCursor, shards }` per server page.
+   *
+   * On an index with more than one shard, `shards.partial` tells whether the
+   * page lacks the documents of a shard. A later page returns them, so a listing
+   * that reaches its end is complete. From the first partial page on, the
+   * iterator keeps the returned IDs in memory and drops an ID that comes again.
    */
   listDocuments(
     args: ListDocumentsOptions,
@@ -575,12 +615,26 @@ export class Client {
           typeof resp.next_cursor === "string" && resp.next_cursor.length > 0
             ? resp.next_cursor
             : null,
+        ...(typeof resp.partial === "boolean" && {
+          shards: {
+            partial: resp.partial,
+            shards_total: resp.shards_total ?? 0,
+            shards_ok: resp.shards_ok ?? 0,
+            ...(resp.degraded_shards && { degraded_shards: resp.degraded_shards }),
+          },
+        }),
       };
     };
-    return new Paginator(fetcher, opts.signal);
+    return new Paginator(fetcher, opts.signal, (doc) => doc.id);
   }
 
-  /** GET /v1/tenants/{tid}/indexes/{iid}/documents/{docID} */
+  /**
+   * GET /v1/tenants/{tid}/indexes/{iid}/documents/{docID}
+   *
+   * The integer document ID is for display. The server throws `ConflictError`
+   * (409) when several documents have the ID, and always on an index with more
+   * than one shard. Use `listDocuments` with the external ID as prefix.
+   */
   async getDocument(
     indexId: IndexID,
     documentId: number | string,
@@ -599,7 +653,13 @@ export class Client {
     );
   }
 
-  /** DELETE /v1/tenants/{tid}/indexes/{iid}/documents/{docID} */
+  /**
+   * DELETE /v1/tenants/{tid}/indexes/{iid}/documents/{docID}
+   *
+   * The integer document ID is for display. The server throws `ConflictError`
+   * (409) and deletes nothing when several documents have the ID, and always on
+   * an index with more than one shard. Use `bulkDeleteByExternalIds`.
+   */
   async deleteDocument(
     indexId: IndexID,
     documentId: number | string,
@@ -615,7 +675,14 @@ export class Client {
     );
   }
 
-  /** DELETE /v1/tenants/{tid}/indexes/{iid}/documents (bulk) */
+  /**
+   * DELETE /v1/tenants/{tid}/indexes/{iid}/documents (bulk)
+   *
+   * Each ID has the limits of `deleteDocument`: the server throws
+   * `ConflictError` (409) and deletes nothing when one ID names several
+   * documents or the index has more than one shard. Use
+   * `bulkDeleteByExternalIds`.
+   */
   async bulkDeleteDocuments(
     indexId: IndexID,
     documentIds: number[],
@@ -1447,6 +1514,12 @@ export class Client {
     return tenantId;
   }
 }
+/** Error text of the deprecated `deleteChunks`. */
+const DELETE_CHUNKS_REFUSED =
+  "deleteChunks cannot delete by integer chunk ID, because the server gives the numbers to other chunks " +
+  "after a compaction, a delete or a restart. Use deleteChunk with a UUID from the chunk_ids of " +
+  "addDocuments, or bulkDeleteByExternalIds. No request was sent.";
+
 /** Largest `context_budget.tokens` the server accepts; the smallest is 1. */
 const MAX_CONTEXT_BUDGET_TOKENS = 32768;
 

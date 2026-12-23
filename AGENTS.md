@@ -8,7 +8,7 @@ current source (`src/client.ts`, `src/types.ts`, `src/options.ts`,
 ## Install
 
 ```bash
-npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.20.0/graphann-client-0.20.0.tgz
+npm install https://github.com/graphann/graphann-client-typescript/releases/download/v0.21.0/graphann-client-0.21.0.tgz
 ```
 
 ESM-first with a CommonJS fallback. Runs on Node 20+, Deno, Bun,
@@ -247,6 +247,37 @@ The server requires `name` and `user_id` on creation, and `role` when
 `user_id` names no existing user. The list wrapper key is `api_keys`
 (not `keys`); list items never include the secret.
 
+## List documents
+
+A `for await` loop is enough when an error can end the listing. The loop below also continues after an error.
+
+```ts
+import { RateLimitError, ServerError } from "@graphann/client";
+
+const pages = client.listDocuments({ indexId: "i_...", prefix: "notes/" })[Symbol.asyncIterator]();
+for (;;) {
+  try {
+    const { done, value: page } = await pages.next();
+    if (done) break;
+    if (page.shards?.partial) console.warn("missing for now:", page.shards.degraded_shards);
+    for (const doc of page.items) console.log(doc.id);
+  } catch (err) {
+    const retryAfter =
+      err instanceof RateLimitError || err instanceof ServerError ? err.retryAfter : null;
+    if (retryAfter === null || (err as RateLimitError).code === "quota_exceeded") throw err;
+    await new Promise((resolve) => setTimeout(resolve, retryAfter));
+    // the next pages.next() repeats the same cursor
+  }
+}
+```
+
+- **End.** Only an absent `nextCursor` (`null`) ends a listing. A page can be short or empty before that. The cursor is opaque: do not build one from an external ID.
+- **Partial pages.** `page.shards` is the shard status of the page. It is absent for an index with one shard. `partial` is true when a shard did not answer. The documents of the missing shard come on a later page, possibly after higher IDs. A listing that reaches its end is complete.
+- **Repeats.** After a partial page the server can send an ID again. The iterator drops it. It holds no IDs before the first partial page. After it, the memory grows with the number of IDs that the listing returns.
+- **429 and 503.** The client waits for `Retry-After` and repeats the same cursor, up to its retry limit. After that `next()` rejects with `RateLimitError` or `ServerError`. `details` of a 503 can hold the shard status. Call `next()` again on the same iterator to repeat the same cursor. A new `for await` loop starts from the beginning.
+- **Server upgrade.** Start a listing again if it ran during a server upgrade. An older node can end it early without an error. If the client uses `cache: true`, pass `bypassCache: true` to that second listing.
+- **Server version.** The merged listing needs server v4.174.43 or later. An older server lists only the shard of the node that answers, and it sends no shard status.
+
 ## Error handling
 
 All thrown errors extend `GraphANNError`. Branch with `instanceof`:
@@ -292,14 +323,29 @@ transport/abort `NetworkError`. `compactIndex` and `rebuildGraph` return
 - `getChunk(indexId, chunkId)` accepts the integer chunk ID or a UUID from
   the ingest `chunk_ids`. A UUID stops working after compaction: the server
   then answers 404 (`NotFoundError`). The response `chunk_id` is always the
-  integer ID. `deleteChunks` accepts integer IDs only.
-  On a sharded index a UUID can also answer 404 when another node holds the
-  chunk. Servers before v4.174.24 answer 400 to a UUID.
-- `deleteChunks(indexId, chunkIds)` takes a non-empty `number[]` and posts
-  the ids in the request body; the path component is hardcoded to
-  `.../chunks/0` (the server reads the ids from the body, not the path).
+  integer ID. Servers before v4.174.24 answer 400 to a UUID.
+- Integer IDs are for display. The server gives a chunk ID or a document ID
+  to another chunk or document after a compaction, a delete or a restart.
+  From server v4.177.19, `getChunk` with a number, `getDocument`,
+  `deleteDocument` and `bulkDeleteDocuments` throw `ConflictError` (409) when
+  the ID names more than one item, and always on an index with more than one
+  shard. Store the external ID and use `listDocuments` with a prefix, or
+  `bulkDeleteByExternalIds`.
+- `getChunk` with a UUID on an index with more than one shard asks every
+  replica and sets `external_id`. It throws `ServerError` (503, retried) when
+  a replica did not answer.
+- `deleteChunk(indexId, chunkUuid)` deletes one chunk by the UUID from ingest.
+  It sends no body. `NotFoundError` with code `chunk_uuid_unknown` means that
+  compaction dropped the UUID; the text can still exist, so delete the
+  document by external ID. After a retry, it can also mean that an earlier
+  attempt deleted the chunk. The server throws `ConflictError` on an index with
+  more than one shard. It needs server v4.177.19 or later.
+- `deleteChunks` is deprecated. It sends no request and throws
+  `ConflictError`, because the server refuses every delete by integer chunk ID.
+- The `document_ids` of `importDocuments` are numbers of the import queue.
+  Keep `external_ids` (server v4.177.19 or later) to find the documents.
 - Cancellation: pass `{ signal }` from an `AbortController`. The signal
   also covers waits between retries; aborting in flight surfaces a
   `NetworkError`.
 - `listDocuments(...)` returns an async iterator (`Paginator`); iterate
-  with `for await` over `{ items, nextCursor }` pages.
+  with `for await` over `{ items, nextCursor, shards }` pages.
